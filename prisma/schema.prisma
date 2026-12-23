@@ -14,12 +14,15 @@ enum Role {
 }
 
 model User {
-  id            String         @id @default(uuid(7)) @db.Uuid
-  email         String         @unique
-  passwordHash  String         @map("password_hash")
-  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  memberships   Membership[]
-  refreshTokens RefreshToken[]
+  id               String            @id @default(uuid(7)) @db.Uuid
+  email            String            @unique
+  passwordHash     String            @map("password_hash")
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  memberships      Membership[]
+  refreshTokens    RefreshToken[]
+  mfaAuthenticator MfaAuthenticator?
+  mfaRecoveryCodes MfaRecoveryCode[]
+  mfaFailures      MfaFailure[]
 
   @@map("users")
 }
@@ -62,4 +65,35 @@ model RefreshToken {
   @@index([userId])
   @@index([familyExpiresAt])
   @@map("refresh_tokens")
+}
+
+model MfaAuthenticator {
+  userId        String  @id @map("user_id") @db.Uuid
+  secret        String
+  confirmed     Boolean
+  pendingSecret String? @map("pending_secret")
+  lastUsedStep  Int?    @map("last_used_step")
+  user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mfa_authenticators")
+}
+
+model MfaRecoveryCode {
+  userId   String @map("user_id") @db.Uuid
+  codeHash String @map("code_hash")
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, codeHash])
+  @@map("mfa_recovery_codes")
+}
+
+model MfaFailure {
+  id       Int      @id @default(autoincrement())
+  userId   String   @map("user_id") @db.Uuid
+  failedAt DateTime @map("failed_at") @db.Timestamptz(3)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, failedAt])
+  @@index([failedAt])
+  @@map("mfa_failures")
 }

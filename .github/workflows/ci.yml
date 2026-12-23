@@ -32,6 +32,7 @@ jobs:
       DATABASE_URL: postgresql://panga:panga@localhost:5432/panga
       DIRECT_URL: postgresql://panga:panga@localhost:5432/panga
       JWT_SECRET: ci-only-secret-that-is-at-least-32-characters
+      TOTP_ENCRYPTION_KEY: ci-only-totp-key-that-is-at-least-32-characters
 
     steps:
       - uses: actions/checkout@v7

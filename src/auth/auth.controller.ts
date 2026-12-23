@@ -69,11 +69,26 @@ export class AuthController {
     },
   })
   @ApiUnauthorizedResponse({
-    description: 'Wrong email or password',
-    example: {
-      message: 'Invalid email or password',
-      error: 'Unauthorized',
-      statusCode: 401,
+    description:
+      'Wrong email or password, or a 2FA code is needed (errorCode mfa_required)',
+    examples: {
+      wrongPassword: {
+        summary: 'Wrong email or password',
+        value: {
+          message: 'Invalid email or password',
+          error: 'Unauthorized',
+          statusCode: 401,
+        },
+      },
+      codeNeeded: {
+        summary: '2FA code missing',
+        value: {
+          message: 'Second factor required',
+          error: 'mfa_required',
+          statusCode: 401,
+          errorCode: 'mfa_required',
+        },
+      },
     },
   })
   login(@Body() dto: LoginDto): Promise<TokenResponseDto> {

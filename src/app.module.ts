@@ -26,7 +26,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       {
         name: 'account',
         ttl: minutes(15),
-        limit: 5,
+        limit: 10,
         skipIf: (context) => !accountEmail(context.switchToHttp().getRequest()),
         getTracker: (req) => `${accountEmail(req)}|${normalizeIp(req.ip)}`,
       },

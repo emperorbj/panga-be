@@ -6,24 +6,27 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getProfile(userId: string) {
-    const { memberships, ...user } = await this.prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        createdAt: true,
-        memberships: {
-          select: {
-            role: true,
-            workspace: { select: { id: true, name: true } },
+    const { memberships, mfaAuthenticator, ...user } =
+      await this.prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: {
+          id: true,
+          email: true,
+          createdAt: true,
+          mfaAuthenticator: { select: { confirmed: true } },
+          memberships: {
+            select: {
+              role: true,
+              workspace: { select: { id: true, name: true } },
+            },
+            orderBy: { createdAt: 'asc' },
           },
-          orderBy: { createdAt: 'asc' },
         },
-      },
-    });
+      });
 
     return {
       ...user,
+      twoFactorEnabled: mfaAuthenticator?.confirmed ?? false,
       workspaces: memberships.map(({ role, workspace }) => ({
         ...workspace,
         role,

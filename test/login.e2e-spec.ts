@@ -69,12 +69,13 @@ describe('POST /auth/login (e2e)', () => {
     await login({ email }).expect(400);
   });
 
-  it('blocks an account after 5 attempts', async () => {
-    const body = { email: `limit-${runId}@example.test`, password };
+  it('blocks an account after 10 attempts', async () => {
+    const limited = `limit-${runId}@example.test`;
 
-    for (let attempt = 1; attempt <= 5; attempt++) {
-      await login(body).expect(401);
+    // No password: every attempt counts, without the slow password check.
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      await login({ email: limited }).expect(400);
     }
-    await login(body).expect(429);
+    await login({ email: limited, password }).expect(429);
   });
 });

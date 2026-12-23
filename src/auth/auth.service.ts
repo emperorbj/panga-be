@@ -8,6 +8,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import { toSecondFactor } from './second-factor.js';
 
 @Injectable()
 export class AuthService {
@@ -45,7 +46,7 @@ export class AuthService {
     }
   }
 
-  async login({ email, password }: LoginDto) {
+  async login({ email, password, code }: LoginDto) {
     const user = await this.prisma.user.findUnique({
       where: { email },
       select: { id: true, passwordHash: true },
@@ -63,6 +64,8 @@ export class AuthService {
     return this.tokenService.issue(user.id, {
       method: 'password',
       claims: { amr: ['pwd'] },
+      // Only checked for users who turned on 2FA.
+      secondFactor: code ? toSecondFactor(code) : undefined,
     });
   }
 

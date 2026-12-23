@@ -22,6 +22,9 @@ export class MeResponseDto {
   @ApiProperty()
   createdAt: Date;
 
+  @ApiProperty()
+  twoFactorEnabled: boolean;
+
   @ApiProperty({ type: [MyWorkspaceDto] })
   workspaces: MyWorkspaceDto[];
 }

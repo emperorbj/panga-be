@@ -4,6 +4,7 @@ import {
   ApiBearerAuth,
   ApiOkResponse,
   ApiOperation,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { MeResponseDto } from './dto/me-response.dto.js';
@@ -23,6 +24,13 @@ export class UsersController {
       message: 'token expired',
       error: 'Unauthorized',
       statusCode: 401,
+    },
+  })
+  @ApiTooManyRequestsResponse({
+    description: 'Too many requests, try later',
+    example: {
+      statusCode: 429,
+      message: 'ThrottlerException: Too Many Requests',
     },
   })
   getMe(@CurrentUser('id') userId: string): Promise<MeResponseDto> {

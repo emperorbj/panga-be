@@ -39,7 +39,7 @@ describe('POST /auth/login (e2e)', () => {
     await app.close();
   });
 
-  it('returns an access token', async () => {
+  it('returns an access and refresh token', async () => {
     const response = await login({
       email: email.toUpperCase(),
       password,
@@ -48,6 +48,7 @@ describe('POST /auth/login (e2e)', () => {
     expect(response.body).toEqual({
       accessToken: expect.any(String),
       expiresIn: 900,
+      refreshToken: expect.any(String),
     });
   });
 

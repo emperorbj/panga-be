@@ -65,4 +65,12 @@ export class AuthService {
       claims: { amr: ['pwd'] },
     });
   }
+
+  refresh(refreshToken: string) {
+    return this.tokenService.refresh(refreshToken);
+  }
+
+  async logout(refreshToken: string) {
+    await this.tokenService.revoke(refreshToken);
+  }
 }

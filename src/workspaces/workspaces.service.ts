@@ -1,11 +1,15 @@
 import { Injectable } from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const workspaceFields = { id: true, name: true, createdAt: true } as const;
 
 @Injectable()
 export class WorkspacesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
 
   create(userId: string, name: string) {
     return this.prisma.workspace.create({
@@ -44,10 +48,19 @@ export class WorkspacesService {
   }
 
   rename(workspaceId: string, name: string) {
-    return this.prisma.workspace.update({
-      where: { id: workspaceId },
-      data: { name },
-      select: workspaceFields,
+    return this.prisma.$transaction(async (tx) => {
+      const workspace = await tx.workspace.update({
+        where: { id: workspaceId },
+        data: { name },
+        select: workspaceFields,
+      });
+      await this.audit.record(tx, {
+        workspaceId,
+        action: 'WORKSPACE_RENAMED',
+        targetId: workspaceId,
+        details: { name },
+      });
+      return workspace;
     });
   }
 }

@@ -12,6 +12,7 @@ import { ApisModule } from './apis/apis.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { accountEmail } from './auth/account-email.js';
+import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { envSchema } from './config/env.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -35,6 +36,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ]),
     PrismaModule,
     AuthModule,
+    AuditModule,
     UsersModule,
     WorkspacesModule,
     ApisModule,

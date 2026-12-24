@@ -80,16 +80,23 @@ describe('Workspace invitations (e2e)', () => {
   });
 
   it('lets only one of two people use the same link', async () => {
-    const { token } = await invite();
     const [first, second] = [await createUser(), await createUser()];
 
-    const responses = await Promise.all([
-      accept(first, token),
-      accept(second, token),
-    ]);
-    expect(responses.map(({ status }) => status).sort((a, b) => a - b)).toEqual(
-      [200, 404],
-    );
+    // One try could pass by luck, so race for 20 links.
+    for (let i = 0; i < 20; i++) {
+      const { token } = await invite();
+      const responses = await Promise.all([
+        accept(first, token),
+        accept(second, token),
+      ]);
+      expect(
+        responses.map(({ status }) => status).sort((a, b) => a - b),
+      ).toEqual([200, 404]);
+
+      await prisma.membership.deleteMany({
+        where: { workspaceId, role: 'MEMBER' },
+      });
+    }
   });
 
   it('keeps the link unused when a member tries to accept it', async () => {

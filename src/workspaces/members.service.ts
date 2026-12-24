@@ -3,12 +3,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
 import type { Prisma, Role } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 @Injectable()
 export class MembersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
 
   async changeRole(workspaceId: string, userId: string, role: Role) {
     await this.prisma.$transaction(async (tx) => {
@@ -22,6 +26,12 @@ export class MembersService {
       if (count === 0) {
         throw new NotFoundException('Member not found');
       }
+      await this.audit.record(tx, {
+        workspaceId,
+        action: 'MEMBER_ROLE_CHANGED',
+        targetId: userId,
+        details: { role },
+      });
     });
   }
 
@@ -34,6 +44,12 @@ export class MembersService {
       if (count === 0) {
         throw new NotFoundException('Member not found');
       }
+      // When the actor and the target are the same person, they left.
+      await this.audit.record(tx, {
+        workspaceId,
+        action: 'MEMBER_REMOVED',
+        targetId: userId,
+      });
     });
   }
 

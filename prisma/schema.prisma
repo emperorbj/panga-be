@@ -24,6 +24,20 @@ enum CredentialType {
   API_KEY
 }
 
+enum AuditAction {
+  WORKSPACE_RENAMED
+  INVITATION_CREATED
+  INVITATION_CANCELLED
+  MEMBER_JOINED
+  MEMBER_ROLE_CHANGED
+  MEMBER_REMOVED
+  API_CREATED
+  API_UPDATED
+  API_DELETED
+  CREDENTIAL_SAVED
+  CREDENTIAL_REMOVED
+}
+
 model User {
   id               String            @id @default(uuid(7)) @db.Uuid
   email            String            @unique
@@ -34,6 +48,7 @@ model User {
   mfaAuthenticator MfaAuthenticator?
   mfaRecoveryCodes MfaRecoveryCode[]
   mfaFailures      MfaFailure[]
+  auditLogs        AuditLog[]
 
   @@map("users")
 }
@@ -45,6 +60,7 @@ model Workspace {
   memberships Membership[]
   invitations WorkspaceInvitation[]
   apis        Api[]
+  auditLogs   AuditLog[]
 
   @@map("workspaces")
 }
@@ -138,4 +154,19 @@ model Api {
 
   @@unique([workspaceId, baseUrl])
   @@map("apis")
+}
+
+model AuditLog {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  workspaceId String      @map("workspace_id") @db.Uuid
+  actorId     String?     @map("actor_id") @db.Uuid
+  action      AuditAction
+  targetId    String      @map("target_id") @db.Uuid
+  details     Json?
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  actor       User?       @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@map("audit_logs")
 }

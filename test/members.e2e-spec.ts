@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { TokenService } from '@nestjs/authentication';
+import { AuthenticationContext, TokenService } from '@nestjs/authentication';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -114,6 +114,7 @@ describe('Workspace members (e2e)', () => {
 
   it('keeps one owner when both leave at the same moment', async () => {
     const members = app.get(MembersService);
+    const auth = app.get(AuthenticationContext);
 
     // One try could pass by luck, so race 20 pairs of owners.
     for (let i = 0; i < 20; i++) {
@@ -128,7 +129,9 @@ describe('Workspace members (e2e)', () => {
       });
 
       const results = await Promise.allSettled(
-        owners.map(({ id }) => members.remove(workspace.id, id)),
+        owners.map(({ id }) =>
+          auth.run({ user: { id } }, () => members.remove(workspace.id, id)),
+        ),
       );
       expect(results.map(({ status }) => status).sort()).toEqual([
         'fulfilled',

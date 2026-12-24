@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CredentialCipher } from './credential-cipher.js';
@@ -45,14 +46,24 @@ export class ApisService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cipher: CredentialCipher,
+    private readonly audit: AuditService,
   ) {}
 
   async create(workspaceId: string, dto: CreateApiDto) {
     const { name, baseUrl, environment } = dto;
     try {
-      return await this.prisma.api.create({
-        data: { workspaceId, name, baseUrl, environment },
-        select: apiFields,
+      return await this.prisma.$transaction(async (tx) => {
+        const api = await tx.api.create({
+          data: { workspaceId, name, baseUrl, environment },
+          select: apiFields,
+        });
+        await this.audit.record(tx, {
+          workspaceId,
+          action: 'API_CREATED',
+          targetId: api.id,
+          details: { name, baseUrl, environment },
+        });
+        return api;
       });
     } catch (error) {
       throw toHttpError(error);
@@ -86,7 +97,7 @@ export class ApisService {
         const moved =
           baseUrl && (await this.isNewServer(tx, workspaceId, id, baseUrl));
 
-        return tx.api.update({
+        const api = await tx.api.update({
           where: { id, workspaceId },
           data: {
             name,
@@ -96,6 +107,13 @@ export class ApisService {
           },
           select: apiFields,
         });
+        await this.audit.record(tx, {
+          workspaceId,
+          action: 'API_UPDATED',
+          targetId: id,
+          details: { name, baseUrl, environment },
+        });
+        return api;
       });
     } catch (error) {
       throw toHttpError(error);
@@ -107,32 +125,58 @@ export class ApisService {
     id: string,
     { type, headerName, secret }: SaveCredentialDto,
   ) {
-    await this.setCredential(workspaceId, id, {
-      credentialType: type,
-      credentialHeader: type === 'API_KEY' ? headerName : null,
-      credentialEncrypted: this.cipher.encrypt(secret, id),
+    await this.prisma.$transaction(async (tx) => {
+      await this.setCredential(tx, workspaceId, id, {
+        credentialType: type,
+        credentialHeader: type === 'API_KEY' ? headerName : null,
+        credentialEncrypted: this.cipher.encrypt(secret, id),
+      });
+      await this.audit.record(tx, {
+        workspaceId,
+        action: 'CREDENTIAL_SAVED',
+        targetId: id,
+        details: { type },
+      });
     });
   }
 
   async removeCredential(workspaceId: string, id: string) {
-    await this.setCredential(workspaceId, id, NO_CREDENTIAL);
+    await this.prisma.$transaction(async (tx) => {
+      await this.setCredential(tx, workspaceId, id, NO_CREDENTIAL);
+      await this.audit.record(tx, {
+        workspaceId,
+        action: 'CREDENTIAL_REMOVED',
+        targetId: id,
+      });
+    });
   }
 
   async remove(workspaceId: string, id: string) {
-    const { count } = await this.prisma.api.deleteMany({
-      where: { id, workspaceId },
-    });
-    if (count === 0) {
-      throw new NotFoundException('API not found');
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const { name, baseUrl } = await tx.api.delete({
+          where: { id, workspaceId },
+          select: { name: true, baseUrl: true },
+        });
+        await this.audit.record(tx, {
+          workspaceId,
+          action: 'API_DELETED',
+          targetId: id,
+          details: { name, baseUrl },
+        });
+      });
+    } catch (error) {
+      throw toHttpError(error);
     }
   }
 
   private async setCredential(
+    tx: Prisma.TransactionClient,
     workspaceId: string,
     id: string,
     data: Prisma.ApiUpdateManyMutationInput,
   ) {
-    const { count } = await this.prisma.api.updateMany({
+    const { count } = await tx.api.updateMany({
       where: { id, workspaceId },
       data,
     });

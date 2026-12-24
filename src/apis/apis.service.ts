@@ -2,13 +2,15 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
-import { Prisma } from '../generated/prisma/client.js';
+import { Prisma, type ScanSchedule } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CredentialCipher } from './credential-cipher.js';
 import type { CreateApiDto, UpdateApiDto } from './dto/api.dto.js';
 import type { SaveCredentialDto } from './dto/credential.dto.js';
+import { isHostVerified } from './is-host-verified.js';
 
 const apiFields = {
   id: true,
@@ -17,6 +19,8 @@ const apiFields = {
   environment: true,
   credentialType: true,
   credentialHeader: true,
+  schedule: true,
+  nextScanAt: true,
   createdAt: true,
 } as const;
 
@@ -114,6 +118,42 @@ export class ApisService {
           details: { name, baseUrl, environment },
         });
         return api;
+      });
+    } catch (error) {
+      throw toHttpError(error);
+    }
+  }
+
+  /** Turns scheduled scans on or off. The first one starts right away. */
+  async setSchedule(workspaceId: string, id: string, schedule: ScanSchedule) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const api = await tx.api.findUniqueOrThrow({
+          where: { id, workspaceId },
+          select: apiFields,
+        });
+        if (api.schedule === schedule) {
+          return api;
+        }
+        const { baseUrl } = api;
+        const isOff = schedule === 'OFF';
+        if (!isOff && !(await isHostVerified(tx, { workspaceId, baseUrl }))) {
+          throw new UnprocessableEntityException(
+            'Verify that you own this host before scanning it',
+          );
+        }
+
+        await this.audit.record(tx, {
+          workspaceId,
+          action: 'SCHEDULE_CHANGED',
+          targetId: id,
+          details: { schedule },
+        });
+        return tx.api.update({
+          where: { id, workspaceId },
+          data: { schedule, nextScanAt: isOff ? null : new Date() },
+          select: apiFields,
+        });
       });
     } catch (error) {
       throw toHttpError(error);

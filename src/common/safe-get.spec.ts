@@ -1,14 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import type { RequestListener } from 'node:http';
+import {
+  createServer as createHttpServer,
+  type RequestListener,
+  type Server as HttpServer,
+} from 'node:http';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { isPublicAddress } from './public-address.js';
-import { safeGet } from './safe-get.js';
+import { askPlainHttp, safeGet } from './safe-get.js';
 
 vi.mock('node:dns', async (original) => ({
   ...(await original<typeof import('node:dns')>()),
@@ -233,5 +237,59 @@ describe('safeGet', () => {
         reason: 'UNREACHABLE',
       });
     }
+  });
+
+  describe('askPlainHttp', () => {
+    let httpServer: HttpServer;
+    let url: string;
+
+    beforeAll(async () => {
+      httpServer = createHttpServer((req, res) => handler(req, res));
+      await new Promise<void>((done) =>
+        httpServer.listen(0, '127.0.0.1', done),
+      );
+      url = `http://${HOST}:${(httpServer.address() as AddressInfo).port}`;
+    });
+
+    afterAll(() => {
+      httpServer.closeAllConnections();
+      httpServer.close();
+    });
+
+    it('returns the status and where it redirects to', async () => {
+      allowLocalhost();
+      expect(await askPlainHttp(`${url}/a`)).toEqual({ status: 200 });
+
+      handler.mockImplementation((_req, res) =>
+        res.writeHead(301, { location: 'https://a.example/' }).end(),
+      );
+      expect(await askPlainHttp(url)).toEqual({
+        status: 301,
+        location: 'https://a.example/',
+      });
+      expect(handler).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not wait for the body', async () => {
+      allowLocalhost();
+      handler.mockImplementation((_req, res) => res.write('never ends'));
+
+      expect(await askPlainHttp(url)).toEqual({ status: 200 });
+    });
+
+    it('never contacts a private address', async () => {
+      expect(await askPlainHttp(url)).toBeNull();
+      expect(await askPlainHttp(url.replace(HOST, '127.0.0.1'))).toBeNull();
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('returns null when nothing answers', async () => {
+      allowLocalhost();
+      handler.mockImplementation(() => {});
+      expect(await askPlainHttp(url, 200)).toBeNull();
+
+      handler.mockImplementation((req) => req.socket.destroy());
+      expect(await askPlainHttp(url)).toBeNull();
+    });
   });
 });

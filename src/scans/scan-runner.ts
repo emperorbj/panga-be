@@ -2,9 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Injectable } from '@nestjs/common';
 import { CredentialCipher } from '../apis/credential-cipher.js';
-import { isHostVerified } from '../apis/is-host-verified.js';
+import {
+  getVerificationUrl,
+  isHostVerified,
+} from '../apis/is-host-verified.js';
 import { fillPath } from '../apis/path-values.js';
-import { safeGet, SafeGetError } from '../common/safe-get.js';
+import { askPlainHttp, safeGet, SafeGetError } from '../common/safe-get.js';
 import type {
   Api,
   ApiEndpoint,
@@ -12,8 +15,20 @@ import type {
   ScanResult,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  OTHER_WEBSITE,
+  runApiRules,
+  WHOLE_API,
+  type ApiAnswers,
+} from './api-rules.js';
 import { findPrivateData } from './private-data.js';
-import { runRules, type Answer, type Exchange } from './rules.js';
+import {
+  isSuccess,
+  runRules,
+  type Answer,
+  type Exchange,
+  type RuleResults,
+} from './rules.js';
 import { getScore } from './score.js';
 import { trackFindings } from './track-findings.js';
 
@@ -27,12 +42,11 @@ async function call(
   options: Parameters<typeof safeGet>[1],
 ): Promise<Answer> {
   try {
-    const { status, body, latencyMs, certificateExpiresAt } = await safeGet(
-      url,
-      options,
-    );
+    const { status, headers, body, latencyMs, certificateExpiresAt } =
+      await safeGet(url, options);
     return {
       statusCode: status,
+      headers,
       latencyMs,
       certificateExpiresAt,
       // The body itself goes no further than this.
@@ -46,14 +60,14 @@ async function call(
   }
 }
 
-/** Calls an address, and takes at least as long as the pause. */
-async function callSlowly(
-  url: string,
-  options: Parameters<typeof safeGet>[1],
-): Promise<Answer> {
-  const [answer] = await Promise.all([call(url, options), sleep(PAUSE_MS)]);
+/** Waits for a request, and at least as long as the pause. */
+async function slowly<T>(request: Promise<T>): Promise<T> {
+  const [answer] = await Promise.all([request, sleep(PAUSE_MS)]);
   return answer;
 }
+
+const callSlowly = (url: string, options: Parameters<typeof safeGet>[1]) =>
+  slowly(call(url, options));
 
 // A response that is too large is still an answer: the server is up.
 const isDown = ({ problem }: Answer) =>
@@ -100,6 +114,21 @@ async function ask(
   };
 }
 
+/** Asks an endpoint that works two more things. Never sends the saved key. */
+async function askAboutApi(
+  url: string,
+  headers: ApiAnswers['headers'],
+): Promise<ApiAnswers> {
+  const fromOtherWebsite = await callSlowly(url, {
+    headers: { Origin: OTHER_WEBSITE },
+  });
+  // On another port, plain http may be a different program.
+  const plainHttp = new URL(url).port
+    ? undefined
+    : await slowly(askPlainHttp(url.replace('https:', 'http:')));
+  return { headers, fromOtherWebsite, plainHttp };
+}
+
 @Injectable()
 export class ScanRunner {
   constructor(
@@ -127,19 +156,26 @@ export class ScanRunner {
     const { api, results } = scan;
 
     if (!(await isHostVerified(this.prisma, api))) {
-      return this.finish(scanId, 'HOST_NOT_VERIFIED');
+      return this.fail(scanId, 'HOST_NOT_VERIFIED');
     }
     await this.prisma.scan.update({
       where: { id: scanId },
       data: { status: 'RUNNING', startedAt: scan.startedAt ?? new Date() },
     });
 
+    if (scan.trigger === 'SCHEDULED') {
+      const problem = await this.checkVerificationFile(api);
+      if (problem) {
+        return this.fail(scanId, problem);
+      }
+    }
+
     // Free hosting often sleeps, and the first request wakes it up.
     const wakeUp = await callSlowly(api.baseUrl, {
       timeoutMs: WAKE_UP_TIMEOUT_MS,
     });
     if (isDown(wakeUp)) {
-      return this.finish(scanId, wakeUp.problem);
+      return this.fail(scanId, wakeUp.problem);
     }
     await this.prisma.scan.update({
       where: { id: scanId },
@@ -149,6 +185,7 @@ export class ScanRunner {
     const toCall = await this.saveSkipped(scanId, api.endpoints, results);
     const keys = this.keyHeaders(api);
     let failuresInARow = 0;
+    let working: { url: string; headers: ApiAnswers['headers'] } | undefined;
     for (const endpoint of toCall) {
       const { method, path, requiresAuth } = endpoint;
       const url = api.baseUrl + toRealPath(endpoint);
@@ -160,14 +197,6 @@ export class ScanRunner {
         await tx.scanResult.create({
           data: { scanId, method, path, statusCode, latencyMs, problem },
         });
-        await tx.scanFinding.createMany({
-          data: results.found.map((finding) => ({
-            scanId,
-            method,
-            path,
-            ...finding,
-          })),
-        });
         await trackFindings(
           tx,
           { scanId, apiId: api.id, method, path },
@@ -175,28 +204,45 @@ export class ScanRunner {
         );
       });
 
+      const { headers } = exchange.normal;
+      if (!working && headers && isSuccess(exchange.normal)) {
+        working = { url, headers };
+      }
+
       failuresInARow = isDown(exchange.normal) ? failuresInARow + 1 : 0;
       if (failuresInARow === MAX_FAILURES_IN_A_ROW) {
-        return this.finish(scanId, problem);
+        return this.fail(scanId, problem);
       }
     }
-    await this.saveScore(scanId, api.id);
-    await this.finish(scanId);
+
+    const aboutApi = working
+      ? runApiRules(await askAboutApi(working.url, working.headers))
+      : { found: [], notThere: [] };
+    await this.complete(scanId, api.id, aboutApi);
   }
 
-  private async saveScore(scanId: string, apiId: string): Promise<void> {
-    await this.prisma.scan.update({
-      where: { id: scanId },
-      data: {
-        score: await getScore(this.prisma, apiId),
-        checkedEndpoints: await this.prisma.scanResult.count({
-          where: { scanId, statusCode: { not: null } },
-        }),
-        totalEndpoints: await this.prisma.scanResult.count({
-          where: { scanId },
-        }),
-      },
+  /** Reads the file again, in case the host has a new owner. */
+  private async checkVerificationFile({
+    workspaceId,
+    baseUrl,
+  }: Api): Promise<ScanProblem | null> {
+    const { host } = new URL(baseUrl);
+    const { code } = await this.prisma.hostVerification.findUniqueOrThrow({
+      where: { workspaceId_host: { workspaceId, host } },
     });
+    try {
+      const { status, body } = await slowly(
+        safeGet(getVerificationUrl(host), { timeoutMs: WAKE_UP_TIMEOUT_MS }),
+      );
+      return status === 200 && body.trim() === code
+        ? null
+        : 'HOST_NOT_VERIFIED';
+    } catch (error) {
+      if (error instanceof SafeGetError) {
+        return error.reason;
+      }
+      throw error;
+    }
   }
 
   /** Saves the endpoints we won't call, and returns the ones we will. */
@@ -240,14 +286,37 @@ export class ScanRunner {
     };
   }
 
-  private async finish(scanId: string, problem?: ScanProblem): Promise<void> {
+  private async fail(scanId: string, problem?: ScanProblem): Promise<void> {
     await this.prisma.scan.update({
       where: { id: scanId },
-      data: {
-        status: problem ? 'FAILED' : 'COMPLETED',
-        problem,
-        finishedAt: new Date(),
-      },
+      data: { status: 'FAILED', problem, finishedAt: new Date() },
+    });
+  }
+
+  /** All in one transaction, so a crash can't make us do half of it twice. */
+  private async complete(
+    scanId: string,
+    apiId: string,
+    aboutApi: RuleResults,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await trackFindings(
+        tx,
+        { scanId, apiId, method: 'GET', path: WHOLE_API },
+        aboutApi,
+      );
+      await tx.scan.update({
+        where: { id: scanId },
+        data: {
+          status: 'COMPLETED',
+          finishedAt: new Date(),
+          score: await getScore(tx, apiId),
+          checkedEndpoints: await tx.scanResult.count({
+            where: { scanId, statusCode: { not: null } },
+          }),
+          totalEndpoints: await tx.scanResult.count({ where: { scanId } }),
+        },
+      });
     });
   }
 }

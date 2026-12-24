@@ -6,14 +6,17 @@ import {
 import { AuditService } from '../audit/audit.service.js';
 import type { Finding } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { bySeverity, describeFinding } from './describe-finding.js';
+import {
+  bySeverity,
+  describeFinding,
+  RULES_BY_ID,
+} from './describe-finding.js';
 import type {
   FindingFilterDto,
   ScoreDto,
   TrackedFindingDto,
   UpdateFindingDto,
 } from './dto/finding.dto.js';
-import { RULES } from './rules.js';
 import { getScore } from './score.js';
 
 const TREND_LENGTH = 50;
@@ -44,7 +47,7 @@ export class FindingsService {
     { status, severity }: FindingFilterDto,
   ): Promise<TrackedFindingDto[]> {
     // The severity is in the code, so look for the rules that have it.
-    const rules = RULES.filter(
+    const rules = [...RULES_BY_ID.values()].filter(
       (rule) => !severity || rule.severity === severity,
     );
     const api = await this.prisma.api.findUnique({
@@ -74,7 +77,7 @@ export class FindingsService {
       id: findingId,
       apiId,
       api: { workspaceId },
-      rule: { in: RULES.map(({ id }) => id) }, // not one we no longer have
+      rule: { in: [...RULES_BY_ID.keys()] }, // not one we no longer have
     };
 
     const finding = await this.prisma.$transaction(async (tx) => {

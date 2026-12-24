@@ -6,19 +6,24 @@ import type {
 } from '../generated/prisma/client.js';
 import type { RuleResults } from './rules.js';
 
-interface CheckedEndpoint {
+interface Checked {
   scanId: string;
   apiId: string;
   method: HttpMethod;
+  /** Or WHOLE_API. */
   path: string;
 }
 
-/** Compares what a scan saw at one endpoint with the findings we know. */
+/** Saves what a scan saw, and compares it with the findings we know. */
 export async function trackFindings(
   tx: Prisma.TransactionClient,
-  { scanId, apiId, method, path }: CheckedEndpoint,
+  { scanId, apiId, method, path }: Checked,
   { found, notThere }: RuleResults,
 ): Promise<void> {
+  await tx.scanFinding.createMany({
+    data: found.map((finding) => ({ scanId, method, path, ...finding })),
+  });
+
   // Locks them, so a user can't change a status while we decide.
   const known = await tx.$queryRaw<
     { id: string; rule: string; status: FindingStatus }[]

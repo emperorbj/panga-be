@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from 'node:http';
 import type { ScanProblem } from '../generated/prisma/client.js';
 import type { PrivateData } from './private-data.js';
 
@@ -13,6 +14,7 @@ export type Severity = (typeof SEVERITIES)[number];
 
 export interface Answer {
   statusCode?: number;
+  headers?: IncomingHttpHeaders;
   latencyMs?: number;
   certificateExpiresAt?: Date;
   privateData?: PrivateData;
@@ -32,23 +34,26 @@ export interface Exchange {
  * What we saw, with private data hidden, or why there is nothing to report.
  * NOT_CHECKED means we can't be sure, for example because of a timeout.
  */
-type Outcome = { evidence: string } | 'NOT_THERE' | 'NOT_CHECKED';
+export type Outcome = { evidence: string } | 'NOT_THERE' | 'NOT_CHECKED';
 
-interface Rule {
+/** T is what the rule looks at. */
+export interface Rule<T> {
   id: string;
   severity: Severity;
   title: string;
   advice: string;
   /** The matching entry in the OWASP API Security Top 10. */
   owasp: string;
-  check(exchange: Exchange): Outcome;
+  check(input: T): Outcome;
 }
+
+type EndpointRule = Rule<Exchange>;
 
 const BROKEN_LOGIN = 'API2:2023 Broken Authentication';
 const EXPOSED_DATA = 'API3:2023 Broken Object Property Level Authorization';
-const MISCONFIGURED = 'API8:2023 Security Misconfiguration';
+export const MISCONFIGURED = 'API8:2023 Security Misconfiguration';
 
-const isSuccess = (answer?: Answer) =>
+export const isSuccess = (answer?: Answer) =>
   answer?.statusCode !== undefined &&
   answer.statusCode >= 200 &&
   answer.statusCode < 300;
@@ -68,7 +73,7 @@ function isRefused(answer: Answer | undefined, normal: Answer): boolean {
 
 /** For the login checks. An endpoint that is meant to be open passes them. */
 const ifProtected =
-  (check: Rule['check']): Rule['check'] =>
+  (check: EndpointRule['check']): EndpointRule['check'] =>
   (exchange) =>
     exchange.requiresAuth ? check(exchange) : 'NOT_THERE';
 
@@ -86,10 +91,10 @@ function findData(
 
 /**
  * Looks in every answer. It's only gone if we could read all of them, and the
- * endpoint worked. For stack traces, a 500 without one is good enough.
+ * endpoint worked. For error details, a 500 without them is good enough.
  */
 const findAnywhere =
-  (kind: keyof PrivateData, goodError?: 500): Rule['check'] =>
+  (kind: keyof PrivateData, goodError?: 500): EndpointRule['check'] =>
   ({ requiresAuth, normal, withoutKey, withWrongKey }) => {
     const answers = requiresAuth
       ? [normal, withoutKey, withWrongKey]
@@ -118,7 +123,7 @@ const findPublicPersonalData = ({ normal, withoutKey }: Exchange): Outcome => {
 };
 
 /** To add a check, add it to this list. Never reuse or rename an id. */
-export const RULES: Rule[] = [
+export const RULES: EndpointRule[] = [
   {
     id: 'AUTH_NOT_ENFORCED',
     severity: 'CRITICAL',
@@ -213,6 +218,15 @@ export const RULES: Rule[] = [
     check: findAnywhere('stackTrace', 500),
   },
   {
+    id: 'DATABASE_ERROR_EXPOSED',
+    severity: 'MEDIUM',
+    title: 'Database error in the response',
+    advice:
+      'Return a short error message and keep the details in your own logs. Check that the query uses parameters, because these errors often come with SQL injection.',
+    owasp: MISCONFIGURED,
+    check: findAnywhere('databaseError', 500),
+  },
+  {
     id: 'PERSONAL_DATA_PUBLIC',
     severity: 'MEDIUM',
     title: 'Personal data that anyone can read',
@@ -245,14 +259,10 @@ export interface RuleResults {
   notThere: string[];
 }
 
-/** Runs every rule on one endpoint's answers. */
-export function runRules(exchange: Exchange): RuleResults {
+export function runAll<T>(rules: Rule<T>[], input: T): RuleResults {
   const results: RuleResults = { found: [], notThere: [] };
-  if (exchange.normal.statusCode === undefined) {
-    return results; // it didn't answer, so we know nothing
-  }
-  for (const rule of RULES) {
-    const outcome = rule.check(exchange);
+  for (const rule of rules) {
+    const outcome = rule.check(input);
     if (typeof outcome === 'object') {
       results.found.push({ rule: rule.id, evidence: outcome.evidence });
     } else if (outcome === 'NOT_THERE') {
@@ -260,4 +270,12 @@ export function runRules(exchange: Exchange): RuleResults {
     }
   }
   return results;
+}
+
+/** Runs every rule on one endpoint's answers. */
+export function runRules(exchange: Exchange): RuleResults {
+  if (exchange.normal.statusCode === undefined) {
+    return { found: [], notThere: [] }; // no answer, so we know nothing
+  }
+  return runAll(RULES, exchange);
 }

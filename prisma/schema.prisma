@@ -41,6 +41,7 @@ enum AuditAction {
   PATH_VALUES_SAVED
   SCAN_STARTED
   FINDING_STATUS_CHANGED
+  SCHEDULE_CHANGED
 }
 
 enum HttpMethod {
@@ -166,6 +167,9 @@ model Api {
   credentialType      CredentialType? @map("credential_type")
   credentialHeader    String?         @map("credential_header")
   credentialEncrypted String?         @map("credential_encrypted")
+  schedule            ScanSchedule    @default(OFF)
+  // Null when the schedule is OFF
+  nextScanAt          DateTime?       @map("next_scan_at") @db.Timestamptz(3)
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   workspace           Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   endpoints           ApiEndpoint[]
@@ -173,6 +177,7 @@ model Api {
   findings            Finding[]
 
   @@unique([workspaceId, baseUrl])
+  @@index([nextScanAt])
   @@map("apis")
 }
 
@@ -245,6 +250,7 @@ enum ScanProblem {
 model Scan {
   id                   String        @id @default(uuid(7)) @db.Uuid
   apiId                String        @map("api_id") @db.Uuid
+  trigger              ScanTrigger   @default(MANUAL)
   status               ScanStatus    @default(QUEUED)
   problem              ScanProblem?
   certificateExpiresAt DateTime?     @map("certificate_expires_at") @db.Timestamptz(3)
@@ -338,4 +344,15 @@ model ScanChange {
   @@id([scanId, findingId])
   @@index([findingId])
   @@map("scan_changes")
+}
+
+enum ScanSchedule {
+  OFF
+  DAILY
+  WEEKLY
+}
+
+enum ScanTrigger {
+  MANUAL
+  SCHEDULED
 }

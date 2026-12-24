@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { downloadFile } from '../common/download-file.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ApisService } from './apis.service.js';
+import { getVerificationUrl } from './is-host-verified.js';
 
 // Verified once per host, for all of a workspace's APIs on that host.
 @Injectable()
@@ -35,7 +36,7 @@ export class VerificationService {
       });
     return {
       host,
-      fileUrl: `https://${host}/.well-known/panga-verification.txt`,
+      fileUrl: getVerificationUrl(host),
       code,
       verifiedAt,
     };

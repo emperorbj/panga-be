@@ -1,7 +1,9 @@
 import type { HttpMethod } from '../generated/prisma/client.js';
-import { RULES, SEVERITIES, type Severity } from './rules.js';
+import { API_RULES } from './api-rules.js';
+import { RULES, SEVERITIES, type Rule, type Severity } from './rules.js';
 
-const RULES_BY_ID = new Map(RULES.map((rule) => [rule.id, rule]));
+const ALL_RULES: Omit<Rule<never>, 'check'>[] = [...RULES, ...API_RULES];
+export const RULES_BY_ID = new Map(ALL_RULES.map((rule) => [rule.id, rule]));
 
 interface SavedFinding {
   rule: string;

@@ -85,6 +85,8 @@ describe('APIs (e2e)', () => {
       id: expect.any(String),
       credentialType: null,
       credentialHeader: null,
+      schedule: 'OFF',
+      nextScanAt: null,
       createdAt: expect.any(String),
     });
     const path = `/${created.body.id}`;
@@ -192,6 +194,80 @@ describe('APIs (e2e)', () => {
     await send('delete', path).expect(404);
     await saveBearer(id).expect(404);
     await send('delete', `${path}/credentials`).expect(404);
+  });
+
+  describe('schedule', () => {
+    const setSchedule = (id: string, schedule: unknown, token = memberToken) =>
+      send('put', `/${id}/schedule`, token, { schedule });
+
+    const registerVerified = async () => {
+      const api = await register();
+      await prisma.hostVerification.create({
+        data: {
+          workspaceId,
+          host: new URL(api.baseUrl).host,
+          code: 'unused',
+          verifiedAt: new Date(),
+        },
+      });
+      return api;
+    };
+
+    it('turns scheduled scans on and off', async () => {
+      const api = await registerVerified();
+
+      const on = await setSchedule(api.id, 'DAILY').expect(200);
+      expect(on.body).toEqual({
+        ...api,
+        schedule: 'DAILY',
+        nextScanAt: expect.any(String),
+      });
+      // Due right away.
+      expect(Date.parse(on.body.nextScanAt)).toBeLessThanOrEqual(Date.now());
+
+      // The same choice again changes nothing, so it starts no extra scan.
+      const again = await setSchedule(api.id, 'DAILY').expect(200);
+      expect(again.body).toEqual(on.body);
+
+      const off = await setSchedule(api.id, 'OFF').expect(200);
+      expect(off.body).toEqual(api);
+      expect(
+        await prisma.auditLog.findMany({
+          where: { targetId: api.id, action: 'SCHEDULE_CHANGED' },
+          select: { details: true },
+          orderBy: { createdAt: 'asc' },
+        }),
+      ).toEqual([
+        { details: { schedule: 'DAILY' } },
+        { details: { schedule: 'OFF' } },
+      ]);
+    });
+
+    it('needs a verified host and a known schedule', async () => {
+      const { id } = await register();
+
+      await setSchedule(id, 'WEEKLY').expect(422);
+      await setSchedule(id, 'HOURLY').expect(400);
+      await setSchedule(id, null).expect(400);
+      expect((await send('get', `/${id}`)).body.schedule).toBe('OFF');
+    });
+
+    it('checks who is asking', async () => {
+      const { id } = await registerVerified();
+      const theirs = await prisma.api.create({
+        data: {
+          name: 'Theirs',
+          baseUrl: 'https://theirs.example.test',
+          environment: 'PRODUCTION',
+          workspace: { create: { name } },
+        },
+      });
+
+      await setSchedule(id, 'DAILY', await createUser('VIEWER')).expect(403);
+      await setSchedule(id, 'DAILY', await createUser()).expect(404);
+      await setSchedule(theirs.id, 'DAILY').expect(404);
+      await setSchedule('not-a-uuid', 'DAILY').expect(400);
+    });
   });
 
   it('stores a credential encrypted and never sends it back', async () => {

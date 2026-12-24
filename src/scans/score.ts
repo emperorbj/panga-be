@@ -1,5 +1,6 @@
 import type { Prisma } from '../generated/prisma/client.js';
-import { RULES, type Severity } from './rules.js';
+import { RULES_BY_ID } from './describe-finding.js';
+import type { Severity } from './rules.js';
 
 const POINTS: Record<Severity, number> = {
   CRITICAL: 25,
@@ -9,16 +10,13 @@ const POINTS: Record<Severity, number> = {
   INFO: 0,
 };
 
-const POINTS_BY_RULE = new Map(
-  RULES.map(({ id, severity }) => [id, POINTS[severity]]),
-);
-
 /** From 100 (no problems) down to 0. Takes the rule of each finding. */
 export function calculateScore(rules: string[]): number {
-  const lost = rules.reduce(
-    (total, rule) => total + (POINTS_BY_RULE.get(rule) ?? 0),
-    0,
-  );
+  let lost = 0;
+  for (const id of rules) {
+    const rule = RULES_BY_ID.get(id);
+    lost += rule ? POINTS[rule.severity] : 0; // or we no longer have it
+  }
   return Math.max(0, 100 - lost);
 }
 

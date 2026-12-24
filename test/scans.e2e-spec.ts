@@ -9,8 +9,13 @@ import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
 import type { Role } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
-import { SCAN_QUEUE, type ScanJob } from './../src/scans/scan-queue.js';
+import {
+  SCAN_QUEUE,
+  SCHEDULE_QUEUE,
+  type ScanJob,
+} from './../src/scans/scan-queue.js';
 import { ScanRunner } from './../src/scans/scan-runner.js';
+import { ScheduleProcessor } from './../src/scans/schedule-processor.js';
 import { WorkerModule } from './../src/worker.module.js';
 
 describe('Scans (e2e)', () => {
@@ -76,12 +81,18 @@ describe('Scans (e2e)', () => {
       .useValue(redis)
       .overrideProvider(ScanRunner)
       .useValue({ run })
+      // It could start scans of the real APIs in this database.
+      .overrideProvider(ScheduleProcessor)
+      .useValue({})
       .compile();
     worker.useLogger(false);
     await worker.init();
     try {
       await test();
     } finally {
+      await worker
+        .get<Queue>(getQueueToken(SCHEDULE_QUEUE))
+        .obliterate({ force: true });
       await worker.close();
     }
   };
@@ -133,6 +144,7 @@ describe('Scans (e2e)', () => {
 
     expect(body).toEqual({
       id: expect.any(String),
+      trigger: 'MANUAL',
       status: 'QUEUED',
       problem: null,
       certificateExpiresAt: null,
@@ -264,6 +276,7 @@ describe('Scans (e2e)', () => {
     expect(body).toHaveLength(50);
     expect(body[0]).toEqual({
       id: expect.any(String),
+      trigger: 'MANUAL',
       status: 'QUEUED',
       problem: null,
       certificateExpiresAt: null,
@@ -339,6 +352,7 @@ describe('Scans (e2e)', () => {
 
     expect(body).toEqual({
       id,
+      trigger: 'MANUAL',
       status: 'COMPLETED',
       problem: null,
       certificateExpiresAt: '2027-04-14T00:00:00.000Z',

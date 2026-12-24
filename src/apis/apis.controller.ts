@@ -26,6 +26,7 @@ import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
 import { ApisService } from './apis.service.js';
 import { ApiDto, CreateApiDto, UpdateApiDto } from './dto/api.dto.js';
 import { SaveCredentialDto } from './dto/credential.dto.js';
+import { SetScheduleDto } from './dto/schedule.dto.js';
 import { VerificationDto } from './dto/verification.dto.js';
 import { VerificationService } from './verification.service.js';
 
@@ -175,6 +176,41 @@ export class ApisController {
     @Param('apiId', ParseUUIDPipe) apiId: string,
   ): Promise<void> {
     await this.apisService.removeCredential(workspaceId, apiId);
+  }
+
+  @Put(':apiId/schedule')
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({
+    summary: 'Turn scheduled scans on or off (members and owners)',
+    description:
+      'The first scan starts within 10 minutes. Keep the verification file online, because every scheduled scan checks it first.',
+  })
+  @ApiOkResponse({ type: ApiDto })
+  @ApiBadRequestResponse({
+    description: 'Invalid input',
+    example: {
+      message: [
+        'schedule must be one of the following values: OFF, DAILY, WEEKLY',
+      ],
+      error: 'Bad Request',
+      statusCode: 400,
+    },
+  })
+  @ApiUnprocessableEntityResponse({
+    description: 'The host is not verified',
+    example: {
+      message: 'Verify that you own this host before scanning it',
+      error: 'Unprocessable Entity',
+      statusCode: 422,
+    },
+  })
+  setSchedule(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+    @Body() { schedule }: SetScheduleDto,
+  ): Promise<ApiDto> {
+    return this.apisService.setSchedule(workspaceId, apiId, schedule);
   }
 
   @Get(':apiId/verification')

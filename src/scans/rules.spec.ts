@@ -104,6 +104,7 @@ describe('scan rules', () => {
     ['password', 'PASSWORD_EXPOSED'],
     ['token', 'TOKEN_EXPOSED'],
     ['stackTrace', 'STACK_TRACE_EXPOSED'],
+    ['databaseError', 'DATABASE_ERROR_EXPOSED'],
   ])('finds a %s in any answer, even an error', (kind, rule) => {
     const leak = {
       statusCode: 401,
@@ -119,7 +120,7 @@ describe('scan rules', () => {
 
   describe('is only sure that a problem is gone when it could check', () => {
     const LOGIN = ['AUTH_NOT_ENFORCED', 'ANY_KEY_ACCEPTED', 'AUTH_CRASH'];
-    const TRACE = 'STACK_TRACE_EXPOSED';
+    const DETAILS = ['STACK_TRACE_EXPOSED', 'DATABASE_ERROR_EXPOSED'];
     const PUBLIC = 'PERSONAL_DATA_PUBLIC';
     const ALL = RULES.map(({ id }) => id);
     const without = (...ids: string[]) => ALL.filter((id) => !ids.includes(id));
@@ -172,7 +173,7 @@ describe('scan rules', () => {
         [],
       ],
       // It may only have lost its database, but it did hide the details.
-      ['it fails without details', open(read(500)), [...LOGIN, TRACE]],
+      ['it fails without details', open(read(500)), [...LOGIN, ...DETAILS]],
       ['the server is overloaded', open(read(503)), LOGIN],
       [
         'it stopped checking keys',

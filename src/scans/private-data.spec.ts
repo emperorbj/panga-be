@@ -34,6 +34,19 @@ describe('findPrivateData', () => {
       { error: 'Exception\n\tat com.shop.Main.run(Main.java:42)' },
       '*** in error',
     ],
+    ...[
+      'syntax error at or near "FROM"',
+      'relation "users" does not exist',
+      'duplicate key value violates unique constraint "users_email_key"',
+      'You have an error in your SQL syntax; check the manual',
+      'SQLITE_ERROR: no such table: users',
+      "Unclosed quotation mark after the character string ''",
+      'ORA-00933: SQL command not properly ended',
+      'Invalid `prisma.user.findMany()` invocation',
+    ].map(
+      (message) =>
+        ['databaseError', { message }, 'a database error in message'] as const,
+    ),
     ['personal', { email: 'ada@shop.com' }, 'a***@shop.com in email'],
     ['personal', { phone: '+234 801 234 5678' }, '***78 in phone'],
     ['personal', { mobileNumber: 8012345678 }, '***78 in mobileNumber'],

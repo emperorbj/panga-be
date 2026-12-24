@@ -2,7 +2,11 @@ import { ApiProperty, PartialType } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEnum, IsNotEmpty, MaxLength } from 'class-validator';
 import { IsName } from '../../common/is-name.decorator.js';
-import { CredentialType, Environment } from '../../generated/prisma/client.js';
+import {
+  CredentialType,
+  Environment,
+  ScanSchedule,
+} from '../../generated/prisma/client.js';
 
 /** Puts the address in one standard form, or returns '' if we don't accept it. */
 function normalizeBaseUrl(value: unknown): string {
@@ -68,6 +72,16 @@ export class ApiDto {
 
   @ApiProperty({ type: String, nullable: true, example: 'X-API-Key' })
   credentialHeader: string | null;
+
+  @ApiProperty({ enum: ScanSchedule, enumName: 'ScanSchedule' })
+  schedule: ScanSchedule;
+
+  @ApiProperty({
+    type: Date,
+    nullable: true,
+    description: 'When the next scheduled scan is due, or null',
+  })
+  nextScanAt: Date | null;
 
   @ApiProperty()
   createdAt: Date;

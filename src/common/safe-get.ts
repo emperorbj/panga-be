@@ -1,5 +1,9 @@
 import { lookup } from 'node:dns';
-import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import {
+  request as requestHttp,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+} from 'node:http';
 import { request } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
 import type { TLSSocket } from 'node:tls';
@@ -57,6 +61,14 @@ const lookupPublic: LookupFunction = (hostname, options, callback) => {
     }
   });
 };
+
+// Node skips the lookup when the host is already an IP address.
+function checkIpAddress({ hostname }: URL): void {
+  const host = hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host) && !isPublicAddress(host)) {
+    throw new SafeGetError('BLOCKED_ADDRESS');
+  }
+}
 
 function send(
   url: URL,
@@ -121,12 +133,7 @@ export async function safeGet(
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     const target = new URL(url);
-    // Node skips the lookup when the host is already an IP address.
-    const host = target.hostname.replace(/^\[|\]$/g, '');
-    if (isIP(host) && !isPublicAddress(host)) {
-      throw new SafeGetError('BLOCKED_ADDRESS');
-    }
-
+    checkIpAddress(target);
     const { response, latencyMs } = await send(target, headers, signal);
     // Read before the body, because the connection may close after it.
     const certificate = (response.socket as TLSSocket).getPeerCertificate();
@@ -144,5 +151,43 @@ export async function safeGet(
     throw new SafeGetError(signal.aborted ? 'TIMEOUT' : 'UNREACHABLE', {
       cause: error,
     });
+  }
+}
+
+export interface PlainHttpAnswer {
+  status: number;
+  location?: string;
+}
+
+/**
+ * Asks an http address, without encryption, so never send a secret with it.
+ * As safe as safeGet. Returns null if nothing answers.
+ */
+export async function askPlainHttp(
+  url: string,
+  timeoutMs = TEN_SECONDS,
+): Promise<PlainHttpAnswer | null> {
+  try {
+    const target = new URL(url);
+    checkIpAddress(target);
+    return await new Promise((resolve, reject) => {
+      requestHttp(target, {
+        signal: AbortSignal.timeout(timeoutMs),
+        lookup: lookupPublic,
+        agent: false,
+        headers: { 'User-Agent': 'Panga' },
+      })
+        .on('response', (response) => {
+          resolve({
+            status: response.statusCode!,
+            location: response.headers.location,
+          });
+          response.destroy(); // we don't need the body
+        })
+        .on('error', reject)
+        .end();
+    });
+  } catch {
+    return null;
   }
 }

@@ -4,12 +4,16 @@ import {
   HttpMethod,
   ScanProblem,
   ScanStatus,
+  ScanTrigger,
 } from '../../generated/prisma/client.js';
 import { SEVERITIES, type Severity } from '../rules.js';
 
 export class ScanDto {
   @ApiProperty({ format: 'uuid' })
   id: string;
+
+  @ApiProperty({ enum: ScanTrigger, enumName: 'ScanTrigger' })
+  trigger: ScanTrigger;
 
   @ApiProperty({ enum: ScanStatus, enumName: 'ScanStatus' })
   status: ScanStatus;
@@ -94,7 +98,10 @@ export class FindingDto {
   @ApiProperty({ enum: HttpMethod, enumName: 'HttpMethod' })
   method: HttpMethod;
 
-  @ApiProperty({ example: '/orders' })
+  @ApiProperty({
+    example: '/orders',
+    description: 'The path, or * for the whole API',
+  })
   path: string;
 
   @ApiProperty({

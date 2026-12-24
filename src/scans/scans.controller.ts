@@ -25,7 +25,7 @@ export class ScansController {
   @ApiOperation({
     summary: 'Start a scan (members and owners)',
     description:
-      'Answers at once, and the scan runs in the background. Sends GET requests only, one at a time and at most 2 per second, to at most 200 endpoints. An endpoint that needs a login gets 3: with the saved key, without a key and with a made-up one. These can show up as failed logins in the logs of the API.',
+      'Answers at once, and the scan runs in the background. Sends GET requests only, one at a time and at most 2 per second, to at most 200 endpoints. An endpoint that needs a login gets 3: with the saved key, without a key and with a made-up one. Two more requests check the API as a whole. These can show up as failed logins in the logs of the API.',
   })
   @ApiCreatedResponse({ type: ScanDto, description: 'Waiting to run' })
   @ApiBadRequestResponse(invalidId)

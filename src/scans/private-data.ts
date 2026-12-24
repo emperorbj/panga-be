@@ -1,4 +1,5 @@
-type Kind = 'secret' | 'password' | 'token' | 'stackTrace' | 'personal';
+type Kind =
+  'secret' | 'password' | 'token' | 'stackTrace' | 'databaseError' | 'personal';
 
 interface Match {
   count: number;
@@ -12,6 +13,7 @@ const hideAll = () => '***';
 const keepStart = (value: string) => `${value.slice(0, 4)}***`;
 const hideEmail = (value: string) =>
   `${value[0]}***${value.slice(value.indexOf('@'))}`;
+const hideDatabaseError = () => 'a database error';
 const hidePhone = (value: string) => `***${value.slice(-2)}`;
 
 // Every repeat has a limit, so a hostile response can't keep us busy.
@@ -38,6 +40,18 @@ const PATTERNS: [Kind, RegExp, (value: string) => string][] = [
     hideAll,
   ],
   ['stackTrace', /Traceback \(most recent call last\)/g, hideAll],
+  // PostgreSQL, MySQL, SQLite, SQL Server, Oracle, then Prisma.
+  [
+    'databaseError',
+    /syntax error at or near "|\brelation "[^"\n]{1,100}" does not exist|violates unique constraint "/g,
+    hideDatabaseError,
+  ],
+  [
+    'databaseError',
+    /You have an error in your SQL syntax|\bSQLITE_(?:ERROR|CONSTRAINT)|Unclosed quotation mark after the character string|\bORA-\d{5}\b/g,
+    hideDatabaseError,
+  ],
+  ['databaseError', /Invalid `prisma\.\w{1,100}\./g, hideDatabaseError],
   [
     'personal',
     /\b[\w.+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,4}\b/g,

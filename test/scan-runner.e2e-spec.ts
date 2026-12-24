@@ -4,7 +4,11 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { CredentialCipher } from './../src/apis/credential-cipher.js';
 import { AppModule } from './../src/app.module.js';
-import { safeGet, SafeGetError } from './../src/common/safe-get.js';
+import {
+  askPlainHttp,
+  safeGet,
+  SafeGetError,
+} from './../src/common/safe-get.js';
 import type {
   CredentialType,
   FindingStatus,
@@ -18,6 +22,7 @@ import { trackFindings } from './../src/scans/track-findings.js';
 vi.mock('./../src/common/safe-get.js', async (original) => ({
   ...(await original<typeof import('./../src/common/safe-get.js')>()),
   safeGet: vi.fn(),
+  askPlainHttp: vi.fn(),
 }));
 vi.mock('node:timers/promises', async (original) => ({
   ...(await original<typeof import('node:timers/promises')>()),
@@ -25,6 +30,11 @@ vi.mock('node:timers/promises', async (original) => ({
 }));
 
 const BASE_URL = 'https://api.example.test/v1';
+const GOOD_HEADERS = {
+  'strict-transport-security': 'max-age=31536000',
+  'x-content-type-options': 'nosniff',
+  'ratelimit-limit': '100',
+};
 const EXPIRES_AT = new Date('2027-04-14T00:00:00Z');
 
 describe('Scan runner (e2e)', () => {
@@ -51,7 +61,7 @@ describe('Scan runner (e2e)', () => {
 
   const answer = (status = 200) => ({
     status,
-    headers: {},
+    headers: GOOD_HEADERS,
     body: '{}',
     latencyMs: 85,
     certificateExpiresAt: EXPIRES_AT,
@@ -83,7 +93,12 @@ describe('Scan runner (e2e)', () => {
       },
     });
 
-  const calledUrls = () => vi.mocked(safeGet).mock.calls.map(([url]) => url);
+  /** Without the request that pretends to be another website. */
+  const calls = () =>
+    vi
+      .mocked(safeGet)
+      .mock.calls.filter(([, options]) => !options?.headers?.Origin);
+  const calledUrls = () => calls().map(([url]) => url);
 
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
@@ -102,6 +117,7 @@ describe('Scan runner (e2e)', () => {
   beforeEach(async () => {
     vi.mocked(sleep).mockClear();
     vi.mocked(safeGet).mockReset().mockResolvedValue(answer());
+    vi.mocked(askPlainHttp).mockReset().mockResolvedValue(null);
     const workspace = await prisma.workspace.create({
       data: {
         name,
@@ -200,7 +216,7 @@ describe('Scan runner (e2e)', () => {
 
       await runner.run(scanId);
 
-      expect(vi.mocked(safeGet).mock.calls).toEqual([
+      expect(calls()).toEqual([
         [BASE_URL, { timeoutMs: 60_000 }],
         [`${BASE_URL}/open`, {}],
         [`${BASE_URL}/private`, { headers }],
@@ -394,6 +410,151 @@ describe('Scan runner (e2e)', () => {
     });
   });
 
+  it('checks the API as a whole once, without the saved key', async () => {
+    await addEndpoints(
+      ['GET', '/broken'],
+      ['GET', '/orders', true],
+      ['GET', '/users', true],
+    );
+    await saveKey();
+    vi.mocked(safeGet).mockImplementation(async (url, options) => {
+      const origin = options?.headers?.Origin;
+      return {
+        ...answer(url.endsWith('/broken') ? 500 : 200),
+        headers: origin
+          ? {
+              'access-control-allow-origin': origin,
+              'access-control-allow-credentials': 'true',
+            }
+          : { ...GOOD_HEADERS, 'x-powered-by': 'Express' },
+      };
+    });
+    vi.mocked(askPlainHttp).mockResolvedValue({ status: 200 });
+
+    await runner.run(scanId);
+
+    // About the first endpoint that works.
+    expect(
+      vi.mocked(safeGet).mock.calls.filter(([, o]) => o?.headers?.Origin),
+    ).toEqual([
+      [
+        `${BASE_URL}/orders`,
+        { headers: { Origin: 'https://panga-check.example' } },
+      ],
+    ]);
+    expect(vi.mocked(askPlainHttp).mock.calls).toEqual([
+      ['http://api.example.test/v1/orders'],
+    ]);
+    const saved = {
+      where: { path: '*' },
+      select: { rule: true, evidence: true },
+      orderBy: { rule: 'asc' },
+    } as const;
+    const expected = [
+      {
+        rule: 'CORS_ANY_WEBSITE',
+        evidence: 'Allowed https://panga-check.example, with credentials',
+      },
+      { rule: 'PLAIN_HTTP', evidence: 'Returned 200 on http' },
+      { rule: 'SOFTWARE_SHOWN', evidence: 'X-Powered-By: Express' },
+    ];
+    expect(
+      await prisma.finding.findMany({
+        ...saved,
+        where: { ...saved.where, apiId },
+      }),
+    ).toEqual(expected);
+    expect(
+      await prisma.scanFinding.findMany({
+        ...saved,
+        where: { ...saved.where, scanId },
+      }),
+    ).toEqual(expected);
+  });
+
+  it('does not check the API as a whole when no endpoint works', async () => {
+    await addEndpoints(['GET', '/orders']);
+    vi.mocked(safeGet).mockResolvedValue({ ...answer(500), headers: {} });
+
+    await runner.run(scanId);
+
+    expect(safeGet).toHaveBeenCalledTimes(2);
+    expect(askPlainHttp).not.toHaveBeenCalled();
+    expect(await getScan()).toMatchObject({ status: 'COMPLETED', score: 100 });
+  });
+
+  it('does not ask plain http when the API uses its own port', async () => {
+    await addEndpoints(['GET', '/orders']);
+    const host = 'api.example.test:8443';
+    await prisma.api.update({
+      where: { id: apiId },
+      data: { baseUrl: `https://${host}` },
+    });
+    await prisma.hostVerification.updateMany({
+      where: { workspaceId },
+      data: { host },
+    });
+
+    await runner.run(scanId);
+
+    expect((await getScan()).status).toBe('COMPLETED');
+    expect(askPlainHttp).not.toHaveBeenCalled();
+  });
+
+  describe('when it was scheduled', () => {
+    const FILE = 'https://api.example.test/.well-known/panga-verification.txt';
+    const withFile = (body: string, status = 200) =>
+      vi
+        .mocked(safeGet)
+        .mockImplementation(async (url) =>
+          url === FILE ? { ...answer(status), body } : answer(),
+        );
+
+    beforeEach(async () => {
+      await addEndpoints(['GET', '/orders']);
+      await prisma.scan.update({
+        where: { id: scanId },
+        data: { trigger: 'SCHEDULED' },
+      });
+    });
+
+    it('reads the verification file first', async () => {
+      withFile('unused\n'); // the code in these tests
+
+      await runner.run(scanId);
+
+      expect(calls().slice(0, 2)).toEqual([
+        [FILE, { timeoutMs: 60_000 }],
+        [BASE_URL, { timeoutMs: 60_000 }],
+      ]);
+      expect((await getScan()).status).toBe('COMPLETED');
+    });
+
+    it.each([
+      ['another code', 200],
+      ['unused', 404],
+    ])('stops when the file has "%s" with status %i', async (body, status) => {
+      withFile(body, status);
+
+      await runner.run(scanId);
+
+      expect(safeGet).toHaveBeenCalledTimes(1);
+      expect(await getScan()).toMatchObject({
+        status: 'FAILED',
+        problem: 'HOST_NOT_VERIFIED',
+      });
+    });
+
+    it('says why when the server does not answer', async () => {
+      vi.mocked(safeGet).mockRejectedValue(new SafeGetError('TIMEOUT'));
+
+      await runner.run(scanId);
+
+      expect(safeGet).toHaveBeenCalledTimes(1);
+      expect((await getScan()).problem).toBe('TIMEOUT');
+    });
+  });
+
   it('sends no extra requests when the first gets no answer', async () => {
     await addEndpoints(['GET', '/orders', true]);
     await saveKey();
@@ -423,7 +584,8 @@ describe('Scan runner (e2e)', () => {
     await runner.run(scanId);
 
     expect(most).toBe(1);
-    expect(vi.mocked(sleep).mock.calls).toEqual(Array(4).fill([500]));
+    // The wake-up, 3 endpoints, and 2 about the whole API.
+    expect(vi.mocked(sleep).mock.calls).toEqual(Array(6).fill([500]));
   });
 
   it('calls at most 200 endpoints', async () => {
@@ -436,7 +598,7 @@ describe('Scan runner (e2e)', () => {
 
     await runner.run(scanId);
 
-    expect(safeGet).toHaveBeenCalledTimes(201); // and the wake-up request
+    expect(calls()).toHaveLength(201); // and the wake-up request
     const { status, results } = await getScan();
     expect(status).toBe('COMPLETED');
     expect(
@@ -525,7 +687,7 @@ describe('Scan runner (e2e)', () => {
 
     // Running a finished scan again does nothing.
     await runner.run(scanId);
-    expect(safeGet).toHaveBeenCalledTimes(2);
+    expect(calls()).toHaveLength(2);
     expect(await getScan()).toEqual(scan);
   });
 

@@ -3,9 +3,11 @@ import { safeGet, SafeGetError, type SafeGetFailure } from './safe-get.js';
 
 const FAILURES: Record<SafeGetFailure, string> = {
   BLOCKED_ADDRESS: 'This host points to a private address',
+  INVALID_CERTIFICATE: "Your server's https certificate is not valid",
   TIMEOUT: 'Your server took too long to answer',
   TOO_LARGE: 'The file is larger than 1 MB',
-  UNREACHABLE: 'Could not connect. Check the address and its https certificate',
+  UNREACHABLE:
+    'Could not connect. Check the address and that your server is running',
 };
 
 function findProblem(status: number): string | null {

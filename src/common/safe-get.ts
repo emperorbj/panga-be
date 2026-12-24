@@ -2,13 +2,18 @@ import { lookup } from 'node:dns';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { request } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
+import type { TLSSocket } from 'node:tls';
 import { isPublicAddress } from './public-address.js';
 
 const TEN_SECONDS = 10_000;
 const ONE_MEGABYTE = 1024 * 1024;
 
 export type SafeGetFailure =
-  'BLOCKED_ADDRESS' | 'TIMEOUT' | 'TOO_LARGE' | 'UNREACHABLE';
+  | 'BLOCKED_ADDRESS'
+  | 'INVALID_CERTIFICATE'
+  | 'TIMEOUT'
+  | 'TOO_LARGE'
+  | 'UNREACHABLE';
 
 export class SafeGetError extends Error {
   constructor(
@@ -23,6 +28,14 @@ export interface SafeResponse {
   status: number;
   headers: IncomingHttpHeaders;
   body: string;
+  /** How long the server took to start answering, once connected. */
+  latencyMs: number;
+  certificateExpiresAt: Date;
+}
+
+interface SafeGetOptions {
+  headers?: Record<string, string>;
+  timeoutMs?: number;
 }
 
 // Node connects to exactly the addresses this returns, so the name can't be
@@ -41,16 +54,39 @@ const lookupPublic: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-function send(url: URL, signal: AbortSignal): Promise<IncomingMessage> {
+function send(
+  url: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<{ response: IncomingMessage; latencyMs: number }> {
   return new Promise((resolve, reject) => {
-    request(url, {
+    let connectedAt: number;
+    const outgoing = request(url, {
       signal,
       lookup: lookupPublic,
       agent: false, // a new connection each time, so every one is checked
-      headers: { 'User-Agent': 'Panga' },
-    })
-      .on('response', resolve)
-      .on('error', reject)
+      headers: { 'User-Agent': 'Panga', ...headers },
+    });
+    outgoing
+      .on('socket', (socket) =>
+        socket.once('secureConnect', () => {
+          connectedAt = performance.now();
+        }),
+      )
+      .on('response', (response) =>
+        resolve({
+          response,
+          latencyMs: Math.round(performance.now() - connectedAt),
+        }),
+      )
+      .on('error', (error) => {
+        const socket = outgoing.socket as TLSSocket | null;
+        reject(
+          socket?.authorizationError
+            ? new SafeGetError('INVALID_CERTIFICATE', { cause: error })
+            : error,
+        );
+      })
       .on('close', () => reject(new Error('Connection closed')))
       .end();
   });
@@ -76,7 +112,7 @@ async function readBody(response: IncomingMessage): Promise<string> {
  */
 export async function safeGet(
   url: string,
-  timeoutMs = TEN_SECONDS,
+  { headers = {}, timeoutMs = TEN_SECONDS }: SafeGetOptions = {},
 ): Promise<SafeResponse> {
   const signal = AbortSignal.timeout(timeoutMs);
   try {
@@ -87,11 +123,15 @@ export async function safeGet(
       throw new SafeGetError('BLOCKED_ADDRESS');
     }
 
-    const response = await send(target, signal);
+    const { response, latencyMs } = await send(target, headers, signal);
+    // Read before the body, because the connection may close after it.
+    const certificate = (response.socket as TLSSocket).getPeerCertificate();
     return {
       status: response.statusCode!,
       headers: response.headers,
       body: await readBody(response),
+      latencyMs,
+      certificateExpiresAt: new Date(certificate.valid_to),
     };
   } catch (error) {
     if (error instanceof SafeGetError) {

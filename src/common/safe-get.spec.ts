@@ -95,6 +95,36 @@ describe('safeGet', () => {
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 
+  it('sends the headers it is given', async () => {
+    allowLocalhost();
+
+    await safeGet(`https://${HOST}:${port}`, {
+      headers: { 'X-API-Key': 'secret' },
+    });
+
+    expect(handler.mock.calls[0][0].headers).toMatchObject({
+      'x-api-key': 'secret',
+      'user-agent': 'Panga',
+    });
+  });
+
+  it('measures the answer time and reads the certificate', async () => {
+    allowLocalhost();
+    handler.mockImplementation((_req, res) => {
+      setTimeout(() => res.end('slow'), 100);
+    });
+
+    const response = await safeGet(`https://${HOST}:${port}`);
+
+    expect(response.latencyMs).toBeGreaterThanOrEqual(95);
+    expect(response.latencyMs).toBeLessThan(1000);
+    // The test certificate is valid for one day.
+    const hoursLeft =
+      (response.certificateExpiresAt.getTime() - Date.now()) / 3_600_000;
+    expect(hoursLeft).toBeGreaterThan(23);
+    expect(hoursLeft).toBeLessThanOrEqual(24);
+  });
+
   it.each([
     ['a private address', ['127.0.0.1']],
     ['AWS metadata', ['169.254.169.254']],
@@ -154,7 +184,7 @@ describe('safeGet', () => {
       handler.mockImplementation(listener);
 
       await expect(
-        safeGet(`https://${HOST}:${port}`, 200),
+        safeGet(`https://${HOST}:${port}`, { timeoutMs: 200 }),
       ).rejects.toMatchObject({ reason: 'TIMEOUT' });
     },
   );
@@ -162,7 +192,9 @@ describe('safeGet', () => {
   it('gives up on a slow name lookup', async () => {
     vi.mocked(lookup).mockImplementation((() => {}) as never);
 
-    await expect(safeGet(`https://${HOST}`, 200)).rejects.toMatchObject({
+    await expect(
+      safeGet(`https://${HOST}`, { timeoutMs: 200 }),
+    ).rejects.toMatchObject({
       reason: 'TIMEOUT',
     });
   });
@@ -172,7 +204,22 @@ describe('safeGet', () => {
 
     await expect(
       safeGet(`https://other.example.test:${port}`),
-    ).rejects.toMatchObject({ reason: 'UNREACHABLE' });
+    ).rejects.toMatchObject({ reason: 'INVALID_CERTIFICATE' });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses a certificate from an unknown issuer', async () => {
+    allowLocalhost();
+    const trusted = getCACertificates();
+    setDefaultCACertificates([]);
+
+    try {
+      await expect(safeGet(`https://${HOST}:${port}`)).rejects.toMatchObject({
+        reason: 'INVALID_CERTIFICATE',
+      });
+    } finally {
+      setDefaultCACertificates(trusted);
+    }
     expect(handler).not.toHaveBeenCalled();
   });
 

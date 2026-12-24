@@ -51,7 +51,13 @@ describe('API endpoints (e2e)', () => {
       .send({ url });
 
   const linkAnswers = (status: number, body = '') =>
-    vi.mocked(safeGet).mockResolvedValue({ status, headers: {}, body });
+    vi.mocked(safeGet).mockResolvedValue({
+      status,
+      headers: {},
+      body,
+      latencyMs: 1,
+      certificateExpiresAt: new Date(),
+    });
 
   const list = (token = member.token, id = apiId) =>
     request(app.getHttpServer())

@@ -56,7 +56,13 @@ describe('Host verification (e2e)', () => {
     (await send('get', `${apiId}/verification`).expect(200)).body;
 
   const serverAnswers = (status: number, body = '') =>
-    vi.mocked(safeGet).mockResolvedValue({ status, headers: {}, body });
+    vi.mocked(safeGet).mockResolvedValue({
+      status,
+      headers: {},
+      body,
+      latencyMs: 1,
+      certificateExpiresAt: new Date(),
+    });
 
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
@@ -161,11 +167,12 @@ describe('Host verification (e2e)', () => {
 
   it.each<[SafeGetFailure, string]>([
     ['BLOCKED_ADDRESS', 'This host points to a private address'],
+    ['INVALID_CERTIFICATE', "Your server's https certificate is not valid"],
     ['TIMEOUT', 'Your server took too long to answer'],
     ['TOO_LARGE', 'The file is larger than 1 MB'],
     [
       'UNREACHABLE',
-      'Could not connect. Check the address and its https certificate',
+      'Could not connect. Check the address and that your server is running',
     ],
   ])('explains a failed visit: %s', async (reason, message) => {
     const id = await createApi('https://api.example.test');

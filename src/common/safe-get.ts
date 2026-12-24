@@ -1,0 +1,104 @@
+import { lookup } from 'node:dns';
+import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import { request } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import { isPublicAddress } from './public-address.js';
+
+const TEN_SECONDS = 10_000;
+const ONE_MEGABYTE = 1024 * 1024;
+
+export type SafeGetFailure =
+  'BLOCKED_ADDRESS' | 'TIMEOUT' | 'TOO_LARGE' | 'UNREACHABLE';
+
+export class SafeGetError extends Error {
+  constructor(
+    readonly reason: SafeGetFailure,
+    options?: ErrorOptions,
+  ) {
+    super(`Request failed: ${reason}`, options);
+  }
+}
+
+export interface SafeResponse {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+// Node connects to exactly the addresses this returns, so the name can't be
+// pointed somewhere else between the check and the connection.
+const lookupPublic: LookupFunction = (hostname, options, callback) => {
+  lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) {
+      callback(error, []);
+    } else if (!addresses.every(({ address }) => isPublicAddress(address))) {
+      callback(new SafeGetError('BLOCKED_ADDRESS'), []);
+    } else if (options.all) {
+      callback(null, addresses);
+    } else {
+      callback(null, addresses[0].address, addresses[0].family);
+    }
+  });
+};
+
+function send(url: URL, signal: AbortSignal): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    request(url, {
+      signal,
+      lookup: lookupPublic,
+      agent: false, // a new connection each time, so every one is checked
+      headers: { 'User-Agent': 'Panga' },
+    })
+      .on('response', resolve)
+      .on('error', reject)
+      .on('close', () => reject(new Error('Connection closed')))
+      .end();
+  });
+}
+
+async function readBody(response: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > ONE_MEGABYTE) {
+      throw new SafeGetError('TOO_LARGE');
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Sends a GET request to an https address that a customer gave us. Only
+ * reaches the public internet, and returns redirects instead of following
+ * them. Always use this for such addresses, never fetch.
+ */
+export async function safeGet(
+  url: string,
+  timeoutMs = TEN_SECONDS,
+): Promise<SafeResponse> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const target = new URL(url);
+    // Node skips the lookup when the host is already an IP address.
+    const host = target.hostname.replace(/^\[|\]$/g, '');
+    if (isIP(host) && !isPublicAddress(host)) {
+      throw new SafeGetError('BLOCKED_ADDRESS');
+    }
+
+    const response = await send(target, signal);
+    return {
+      status: response.statusCode!,
+      headers: response.headers,
+      body: await readBody(response),
+    };
+  } catch (error) {
+    if (error instanceof SafeGetError) {
+      throw error;
+    }
+    throw new SafeGetError(signal.aborted ? 'TIMEOUT' : 'UNREACHABLE', {
+      cause: error,
+    });
+  }
+}

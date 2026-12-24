@@ -56,18 +56,31 @@ enum HttpMethod {
 }
 
 model User {
-  id               String            @id @default(uuid(7)) @db.Uuid
-  email            String            @unique
-  passwordHash     String            @map("password_hash")
-  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  memberships      Membership[]
-  refreshTokens    RefreshToken[]
-  mfaAuthenticator MfaAuthenticator?
-  mfaRecoveryCodes MfaRecoveryCode[]
-  mfaFailures      MfaFailure[]
-  auditLogs        AuditLog[]
+  id                 String              @id @default(uuid(7)) @db.Uuid
+  email              String              @unique
+  passwordHash       String              @map("password_hash")
+  emailConfirmedAt   DateTime?           @map("email_confirmed_at") @db.Timestamptz(3)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  memberships        Membership[]
+  refreshTokens      RefreshToken[]
+  mfaAuthenticator   MfaAuthenticator?
+  mfaRecoveryCodes   MfaRecoveryCode[]
+  mfaFailures        MfaFailure[]
+  auditLogs          AuditLog[]
+  emailConfirmations EmailConfirmation[]
 
   @@map("users")
+}
+
+model EmailConfirmation {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  tokenHash String   @unique @map("token_hash")
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("email_confirmations")
 }
 
 model Workspace {

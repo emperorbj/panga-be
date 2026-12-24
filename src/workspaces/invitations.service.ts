@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from 'node:crypto';
 import {
   ConflictException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -8,6 +8,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
+import type { AuthUser } from '../auth/jwt-auth.provider.js';
+import { createSecretToken, hashToken } from '../common/secret-token.js';
 import { EmailSender } from '../email/email-sender.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -24,9 +26,6 @@ const invitationFields = {
   expiresAt: true,
 } as const;
 
-const hashToken = (token: string) =>
-  createHash('sha256').update(token).digest('hex');
-
 @Injectable()
 export class InvitationsService {
   private readonly logger = new Logger(InvitationsService.name);
@@ -37,11 +36,18 @@ export class InvitationsService {
     private readonly emailSender: EmailSender,
   ) {}
 
-  async create(workspaceId: string, { role, email }: CreateInvitationDto) {
+  async create(
+    workspaceId: string,
+    { role, email }: CreateInvitationDto,
+    user: AuthUser,
+  ) {
     if (email) {
+      if (!user.emailConfirmedAt) {
+        throw new ForbiddenException('Confirm your own email first');
+      }
       await this.checkEmailLimit(workspaceId);
     }
-    const token = randomBytes(32).toString('base64url');
+    const { token, tokenHash } = createSecretToken();
 
     const { workspace, ...invitation } = await this.prisma.$transaction(
       async (tx) => {
@@ -49,7 +55,7 @@ export class InvitationsService {
           data: {
             workspaceId,
             role,
-            tokenHash: hashToken(token),
+            tokenHash,
             expiresAt: new Date(Date.now() + SEVEN_DAYS),
           },
           select: {

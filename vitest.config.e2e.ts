@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     globals: true,
     root: './',
+    setupFiles: ['./test/no-real-emails.ts'],
     include: ['**/*.e2e-spec.ts'],
   },
 });

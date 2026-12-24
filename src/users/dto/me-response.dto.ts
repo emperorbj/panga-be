@@ -20,6 +20,9 @@ export class MeResponseDto {
   email: string;
 
   @ApiProperty()
+  emailConfirmed: boolean;
+
+  @ApiProperty()
   createdAt: Date;
 
   @ApiProperty()

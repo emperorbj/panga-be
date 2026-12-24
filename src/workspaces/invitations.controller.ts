@@ -13,12 +13,14 @@ import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
+import type { AuthUser } from '../auth/jwt-auth.provider.js';
 import { ApiProtected } from '../common/api-protected.decorator.js';
 import { MyWorkspaceDto } from '../users/dto/me-response.dto.js';
 import {
@@ -36,6 +38,15 @@ export class InvitationsController {
   constructor(private readonly invitationsService: InvitationsService) {}
 
   @Post('workspaces/:workspaceId/invitations')
+  @ApiForbiddenResponse({
+    description:
+      'You are not an owner, or you gave an email without confirming your own',
+    example: {
+      message: 'Confirm your own email first',
+      error: 'Forbidden',
+      statusCode: 403,
+    },
+  })
   @RequireWorkspaceRole('OWNER')
   @ApiOperation({
     summary: 'Create an invite link token (owners only)',
@@ -62,8 +73,9 @@ export class InvitationsController {
   create(
     @Param('workspaceId') workspaceId: string,
     @Body() dto: CreateInvitationDto,
+    @CurrentUser() user: AuthUser,
   ): Promise<CreatedInvitationDto> {
-    return this.invitationsService.create(workspaceId, dto);
+    return this.invitationsService.create(workspaceId, dto, user);
   }
 
   @Get('workspaces/:workspaceId/invitations')

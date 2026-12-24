@@ -8,6 +8,10 @@ import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import {
+  createConfirmation,
+  EmailConfirmationService,
+} from './email-confirmation.service.js';
 import { toSecondFactor } from './second-factor.js';
 
 @Injectable()
@@ -16,9 +20,25 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly passwordHasher: PasswordHasher,
     private readonly tokenService: TokenService,
+    private readonly emailConfirmations: EmailConfirmationService,
   ) {}
 
   async register({ email, password, workspaceName }: RegisterDto) {
+    const { token, saved } = createConfirmation();
+    const user = await this.createUser(
+      { email, password, workspaceName },
+      saved,
+    );
+    return {
+      ...user,
+      emailSent: await this.emailConfirmations.send(email, token),
+    };
+  }
+
+  private async createUser(
+    { email, password, workspaceName }: RegisterDto,
+    confirmation: ReturnType<typeof createConfirmation>['saved'],
+  ) {
     const passwordHash = await this.passwordHasher.hash(password);
 
     try {
@@ -26,6 +46,7 @@ export class AuthService {
         data: {
           email,
           passwordHash,
+          emailConfirmations: { create: confirmation },
           memberships: {
             create: {
               role: 'OWNER',

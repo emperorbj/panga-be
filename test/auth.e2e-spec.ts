@@ -45,6 +45,7 @@ describe('POST /auth/register (e2e)', () => {
       id: expect.any(String),
       email,
       createdAt: expect.any(String),
+      emailSent: true,
     });
 
     const user = await prisma.user.findUniqueOrThrow({

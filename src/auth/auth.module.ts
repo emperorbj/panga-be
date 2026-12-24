@@ -2,8 +2,11 @@ import { Module } from '@nestjs/common';
 import { AuthenticationModule } from '@nestjs/authentication';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../config/env.js';
+import { EmailSender } from '../email/email-sender.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
+import { EmailConfirmationController } from './email-confirmation.controller.js';
+import { EmailConfirmationService } from './email-confirmation.service.js';
 import { JwtAuthProvider } from './jwt-auth.provider.js';
 import { PrismaMfaStore } from './mfa.store.js';
 import { PrismaRefreshTokenStore } from './refresh-token.store.js';
@@ -31,9 +34,15 @@ import { TwoFactorService } from './two-factor.service.js';
       }),
     }),
   ],
-  controllers: [AuthController, TwoFactorController],
+  controllers: [
+    AuthController,
+    EmailConfirmationController,
+    TwoFactorController,
+  ],
   providers: [
     AuthService,
+    EmailConfirmationService,
+    EmailSender,
     JwtAuthProvider,
     PrismaMfaStore,
     PrismaRefreshTokenStore,

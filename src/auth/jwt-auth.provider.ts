@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 export interface AuthUser {
   id: string;
   email: string;
+  emailConfirmedAt: Date | null;
 }
 
 declare module '@nestjs/authentication' {
@@ -33,7 +34,7 @@ export class JwtAuthProvider extends JwtBearerProvider<AuthUser> {
 
     return this.prisma.user.findUnique({
       where: { id: sub },
-      select: { id: true, email: true },
+      select: { id: true, email: true, emailConfirmedAt: true },
     });
   }
 }

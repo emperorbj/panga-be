@@ -7,7 +7,7 @@ import { writeAlertEmail } from './alert-email.js';
 import { bySeverity, describeFinding } from './describe-finding.js';
 import { ALERT_QUEUE, type ScanJob } from './scan-queue.js';
 
-/** Emails the workspace owners when a scan found something serious. */
+/** Emails the owners when a scan found something serious. */
 @Processor(ALERT_QUEUE)
 export class AlertProcessor extends WorkerHost {
   private readonly logger = new Logger(AlertProcessor.name);
@@ -33,7 +33,11 @@ export class AlertProcessor extends WorkerHost {
             workspace: {
               select: {
                 memberships: {
-                  where: { role: 'OWNER' },
+                  where: {
+                    role: 'OWNER',
+                    // Others may have typed someone else's address.
+                    user: { emailConfirmedAt: { not: null } },
+                  },
                   select: { user: { select: { email: true } } },
                 },
               },
@@ -51,8 +55,12 @@ export class AlertProcessor extends WorkerHost {
     }
 
     const { name, workspace } = scan.api;
+    const to = workspace.memberships.map(({ user }) => user.email);
+    if (to.length === 0) {
+      return;
+    }
     await this.emailSender.send({
-      to: workspace.memberships.map(({ user }) => user.email),
+      to,
       ...writeAlertEmail(name, serious),
     });
   }

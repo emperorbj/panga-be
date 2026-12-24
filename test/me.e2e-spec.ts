@@ -54,6 +54,7 @@ describe('GET /me (e2e)', () => {
       id: expect.any(String),
       email,
       createdAt: expect.any(String),
+      emailConfirmed: false,
       twoFactorEnabled: false,
       workspaces: [
         { id: expect.any(String), name: workspaceName, role: 'OWNER' },

@@ -6,12 +6,13 @@ export class UsersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getProfile(userId: string) {
-    const { memberships, mfaAuthenticator, ...user } =
+    const { memberships, mfaAuthenticator, emailConfirmedAt, ...user } =
       await this.prisma.user.findUniqueOrThrow({
         where: { id: userId },
         select: {
           id: true,
           email: true,
+          emailConfirmedAt: true,
           createdAt: true,
           mfaAuthenticator: { select: { confirmed: true } },
           memberships: {
@@ -26,6 +27,7 @@ export class UsersService {
 
     return {
       ...user,
+      emailConfirmed: emailConfirmedAt !== null,
       twoFactorEnabled: mfaAuthenticator?.confirmed ?? false,
       workspaces: memberships.map(({ role, workspace }) => ({
         ...workspace,

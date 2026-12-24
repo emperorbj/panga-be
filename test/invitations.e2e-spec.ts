@@ -20,11 +20,12 @@ describe('Workspace invitations (e2e)', () => {
   const name = `Shop Team ${runId}`;
 
   // Skips register and login, which have their own tests.
-  const createUser = async (role?: Role) => {
+  const createUser = async (role?: Role, emailConfirmedAt?: Date) => {
     const { id } = await prisma.user.create({
       data: {
         email: `${randomUUID()}-${runId}@example.test`,
         passwordHash: 'unused',
+        emailConfirmedAt,
         memberships: role && { create: { workspaceId, role } },
       },
     });
@@ -68,7 +69,7 @@ describe('Workspace invitations (e2e)', () => {
     prisma = app.get(PrismaService);
 
     ({ id: workspaceId } = await prisma.workspace.create({ data: { name } }));
-    ownerToken = await createUser('OWNER');
+    ownerToken = await createUser('OWNER', new Date());
   });
 
   beforeEach(() => {
@@ -193,6 +194,18 @@ describe('Workspace invitations (e2e)', () => {
       const { body } = await inviteByEmail(null).expect(201);
       expect(body.emailSent).toBe(false);
       expect(sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('needs the owner to confirm their own email first', async () => {
+      const path = `/workspaces/${workspaceId}/invitations`;
+      const owner = await createUser('OWNER');
+
+      await send('post', path, owner, {
+        role: 'VIEWER',
+        email: 'tunde@example.test',
+      }).expect(403);
+      expect(sendEmail).not.toHaveBeenCalled();
+      await send('post', path, owner, { role: 'VIEWER' }).expect(201);
     });
 
     it('refuses something that is not an email', async () => {

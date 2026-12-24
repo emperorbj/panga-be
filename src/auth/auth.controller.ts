@@ -33,7 +33,11 @@ export class AuthController {
   @Post('register')
   @SkipThrottle({ account: true })
   @Throttle({ default: { limit: 20, ttl: hours(1) } })
-  @ApiOperation({ summary: 'Register a user and create their first workspace' })
+  @ApiOperation({
+    summary: 'Register a user and create their first workspace',
+    description:
+      'Also sends an email with a token to confirm the address. Without confirming, a user gets no alerts and cannot send invitation emails.',
+  })
   @ApiCreatedResponse({ type: RegisterResponseDto })
   @ApiBadRequestResponse({
     description: 'Invalid input',

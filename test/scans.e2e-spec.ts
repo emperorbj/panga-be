@@ -38,11 +38,12 @@ describe('Scans (e2e)', () => {
     prefix: `test-${runId}`,
   };
 
-  const createUser = async (role?: Role) => {
+  const createUser = async (role?: Role, emailConfirmedAt?: Date) => {
     const { id } = await prisma.user.create({
       data: {
         email: `${randomUUID()}-${runId}@example.test`,
         passwordHash: 'unused',
+        emailConfirmedAt,
         memberships: role && { create: { workspaceId, role } },
       },
     });
@@ -289,11 +290,12 @@ describe('Scans (e2e)', () => {
     };
 
     it('emails the owners about new and reopened serious findings', async () => {
-      await createUser('OWNER');
-      await createUser('OWNER');
+      await createUser('OWNER', new Date());
+      await createUser('OWNER', new Date());
       const owners = await prisma.user.findMany({
         where: { memberships: { some: { workspaceId, role: 'OWNER' } } },
       });
+      await createUser('OWNER'); // has not confirmed, so gets nothing
       await start().expect(201);
 
       const run = async (scanId: string) => {
@@ -315,7 +317,7 @@ describe('Scans (e2e)', () => {
     });
 
     it('sends nothing when nothing serious is new', async () => {
-      await createUser('OWNER');
+      await createUser('OWNER', new Date());
       const { body } = await start().expect(201);
 
       await withWorker(
@@ -335,7 +337,7 @@ describe('Scans (e2e)', () => {
     });
 
     it('tries again when the email fails, and leaves the scan alone', async () => {
-      await createUser('OWNER');
+      await createUser('OWNER', new Date());
       const { body } = await start().expect(201);
       sendEmail.mockRejectedValueOnce(new Error('Brevo is down'));
       const run = vi.fn(async (scanId: string) => {
@@ -361,7 +363,7 @@ describe('Scans (e2e)', () => {
     });
 
     it('also emails about what a failed scan found', async () => {
-      await createUser('OWNER');
+      await createUser('OWNER', new Date());
       queue.jobsOpts = { ...queue.jobsOpts, attempts: 1 };
       await start().expect(201);
 

@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { SCAN_QUEUE, type ScanJob } from './scan-queue.js';
 
 const FIVE_SECONDS = 5000;
+const HISTORY_LENGTH = 50;
 
 @Injectable()
 export class ScansService {
@@ -50,6 +51,42 @@ export class ScansService {
 
     if (!isNew) {
       throw new ConflictException('This API is already being scanned');
+    }
+    return scan;
+  }
+
+  /** Returns an API's latest scans, newest first. */
+  async list(workspaceId: string, apiId: string) {
+    const api = await this.prisma.api.findUnique({
+      where: { id: apiId, workspaceId },
+      select: {
+        scans: {
+          omit: { apiId: true },
+          orderBy: { createdAt: 'desc' },
+          take: HISTORY_LENGTH,
+        },
+      },
+    });
+    if (!api) {
+      throw new NotFoundException('API not found');
+    }
+    return api.scans;
+  }
+
+  /** Returns one scan with the result for every endpoint. */
+  async get(workspaceId: string, apiId: string, scanId: string) {
+    const scan = await this.prisma.scan.findUnique({
+      where: { id: scanId, apiId, api: { workspaceId } },
+      omit: { apiId: true },
+      include: {
+        results: {
+          omit: { scanId: true },
+          orderBy: [{ path: 'asc' }, { method: 'asc' }],
+        },
+      },
+    });
+    if (!scan) {
+      throw new NotFoundException('Scan not found');
     }
     return scan;
   }

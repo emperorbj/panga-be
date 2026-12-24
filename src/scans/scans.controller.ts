@@ -1,9 +1,10 @@
-import { Controller, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiNotFoundResponse,
+  ApiOkResponse,
   ApiOperation,
   ApiServiceUnavailableResponse,
   ApiUnprocessableEntityResponse,
@@ -11,7 +12,7 @@ import {
 import { apiNotFound, invalidId } from '../apis/apis.controller.js';
 import { ApiProtected } from '../common/api-protected.decorator.js';
 import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
-import { ScanDto } from './dto/scan.dto.js';
+import { ScanDetailsDto, ScanDto } from './dto/scan.dto.js';
 import { ScansService } from './scans.service.js';
 
 @ApiProtected()
@@ -58,5 +59,41 @@ export class ScansController {
     @Param('apiId', ParseUUIDPipe) apiId: string,
   ): Promise<ScanDto> {
     return this.scansService.start(workspaceId, apiId);
+  }
+
+  @Get()
+  @RequireWorkspaceRole('VIEWER')
+  @ApiOperation({ summary: "List an API's latest 50 scans, newest first" })
+  @ApiOkResponse({ type: [ScanDto] })
+  @ApiBadRequestResponse(invalidId)
+  @ApiNotFoundResponse(apiNotFound)
+  list(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+  ): Promise<ScanDto[]> {
+    return this.scansService.list(workspaceId, apiId);
+  }
+
+  @Get(':scanId')
+  @RequireWorkspaceRole('VIEWER')
+  @ApiOperation({
+    summary: 'Show one scan with the result for every endpoint',
+    description: 'While the scan is running, shows the results so far.',
+  })
+  @ApiOkResponse({ type: ScanDetailsDto })
+  @ApiBadRequestResponse({
+    ...invalidId,
+    description: 'apiId or scanId is not a UUID',
+  })
+  @ApiNotFoundResponse({
+    description: 'No such workspace, API or scan, or you are not a member',
+    example: { message: 'Scan not found', error: 'Not Found', statusCode: 404 },
+  })
+  get(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+    @Param('scanId', ParseUUIDPipe) scanId: string,
+  ): Promise<ScanDetailsDto> {
+    return this.scansService.get(workspaceId, apiId, scanId);
   }
 }

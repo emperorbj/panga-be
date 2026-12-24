@@ -57,6 +57,11 @@ describe('Scans (e2e)', () => {
       .post(`/workspaces/${workspaceId}/apis/${id}/scans`)
       .set('Authorization', `Bearer ${token}`);
 
+  const show = (path = '', token = member, id = apiId) =>
+    request(app.getHttpServer())
+      .get(`/workspaces/${workspaceId}/apis/${id}/scans${path}`)
+      .set('Authorization', `Bearer ${token}`);
+
   const getScans = () => prisma.scan.findMany({ where: { apiId } });
 
   /** Runs a real worker, with a scan that does what the test wants. */
@@ -242,6 +247,68 @@ describe('Scans (e2e)', () => {
     expect(await queue.count()).toBe(0);
   });
 
+  it('lists the latest 50 scans, newest first', async () => {
+    expect((await show().expect(200)).body).toEqual([]);
+    await prisma.scan.createMany({
+      data: Array.from({ length: 51 }, (_, i) => ({
+        apiId,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+      })),
+    });
+
+    const { body } = await show().expect(200);
+
+    expect(body).toHaveLength(50);
+    expect(body[0]).toEqual({
+      id: expect.any(String),
+      status: 'QUEUED',
+      problem: null,
+      certificateExpiresAt: null,
+      createdAt: '2026-01-01T00:50:00.000Z',
+      startedAt: null,
+      finishedAt: null,
+    });
+    expect(body[49].createdAt).toBe('2026-01-01T00:01:00.000Z');
+  });
+
+  it('shows one scan with its results', async () => {
+    const orders = {
+      method: 'GET',
+      path: '/orders',
+      statusCode: 200,
+      latencyMs: 85,
+      problem: null,
+    } as const;
+    const create = {
+      method: 'POST',
+      path: '/orders',
+      statusCode: null,
+      latencyMs: null,
+      problem: 'NOT_GET',
+    } as const;
+    const { id } = await prisma.scan.create({
+      data: {
+        apiId,
+        status: 'COMPLETED',
+        certificateExpiresAt: new Date('2027-04-14T00:00:00Z'),
+        results: { create: [create, orders] },
+      },
+    });
+
+    const { body } = await show(`/${id}`).expect(200);
+
+    expect(body).toEqual({
+      id,
+      status: 'COMPLETED',
+      problem: null,
+      certificateExpiresAt: '2027-04-14T00:00:00.000Z',
+      createdAt: expect.any(String),
+      startedAt: null,
+      finishedAt: null,
+      results: [orders, create],
+    });
+  });
+
   it('checks who is asking', async () => {
     const theirs = await prisma.api.create({
       data: {
@@ -249,11 +316,28 @@ describe('Scans (e2e)', () => {
         baseUrl: 'https://theirs.example.test',
         environment: 'PRODUCTION',
         workspace: { create: { name } },
+        scans: { create: {} },
       },
+      include: { scans: true },
     });
+    const viewer = await createUser('VIEWER');
+    const outsider = await createUser();
+    const { id } = await prisma.scan.create({ data: { apiId } });
 
-    await start(await createUser('VIEWER')).expect(403);
-    await start(await createUser()).expect(404);
+    await show('', viewer).expect(200);
+    await show(`/${id}`, viewer).expect(200);
+    await show('', outsider).expect(404);
+    await show(`/${id}`, outsider).expect(404);
+
+    // Another workspace's scan, through your own workspace.
+    const theirScan = `/${theirs.scans[0].id}`;
+    await show('', member, theirs.id).expect(404);
+    await show(theirScan, member, theirs.id).expect(404);
+    await show(theirScan).expect(404);
+    await show('/not-a-uuid').expect(400);
+
+    await start(viewer).expect(403);
+    await start(outsider).expect(404);
     await start(member, theirs.id).expect(404);
     await start(member, 'not-a-uuid').expect(400);
 

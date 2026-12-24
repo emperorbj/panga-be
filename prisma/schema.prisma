@@ -166,6 +166,7 @@ model Api {
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   workspace           Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   endpoints           ApiEndpoint[]
+  scans               Scan[]
 
   @@unique([workspaceId, baseUrl])
   @@map("apis")
@@ -208,4 +209,58 @@ model ApiEndpoint {
 
   @@unique([apiId, method, path])
   @@map("api_endpoints")
+}
+
+enum ScanStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum ScanProblem {
+  // The request failed
+  BLOCKED_ADDRESS
+  INVALID_CERTIFICATE
+  TIMEOUT
+  TOO_LARGE
+  UNREACHABLE
+
+  // The endpoint was skipped
+  NOT_GET
+  NEEDS_PATH_VALUE
+  LIMIT_REACHED
+
+  // The whole scan was refused
+  HOST_NOT_VERIFIED
+}
+
+model Scan {
+  id                   String       @id @default(uuid(7)) @db.Uuid
+  apiId                String       @map("api_id") @db.Uuid
+  status               ScanStatus   @default(QUEUED)
+  problem              ScanProblem?
+  certificateExpiresAt DateTime?    @map("certificate_expires_at") @db.Timestamptz(3)
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt            DateTime?    @map("started_at") @db.Timestamptz(3)
+  finishedAt           DateTime?    @map("finished_at") @db.Timestamptz(3)
+  api                  Api          @relation(fields: [apiId], references: [id], onDelete: Cascade)
+  results              ScanResult[]
+
+  @@index([apiId])
+  @@map("scans")
+}
+
+// Keeps its own method and path, so it survives when the endpoint is removed.
+model ScanResult {
+  scanId     String       @map("scan_id") @db.Uuid
+  method     HttpMethod
+  path       String
+  statusCode Int?         @map("status_code")
+  latencyMs  Int?         @map("latency_ms")
+  problem    ScanProblem?
+  scan       Scan         @relation(fields: [scanId], references: [id], onDelete: Cascade)
+
+  @@id([scanId, method, path])
+  @@map("scan_results")
 }

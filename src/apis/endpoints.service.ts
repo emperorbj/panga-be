@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
+import { downloadFile } from '../common/download-file.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ApisService } from './apis.service.js';
 import { parseOpenApi } from './openapi-parser.js';
@@ -20,6 +21,13 @@ export class EndpointsService {
       select: { id: true, method: true, path: true, requiresAuth: true },
       orderBy: [{ path: 'asc' }, { method: 'asc' }],
     });
+  }
+
+  /** Like importFile, but downloads the file from a public address. */
+  async importLink(workspaceId: string, apiId: string, url: string) {
+    await this.apis.get(workspaceId, apiId); // 404 before we visit anything
+
+    return this.importFile(workspaceId, apiId, await downloadFile(url));
   }
 
   /** Replaces an API's endpoints with the ones in an OpenAPI file. */

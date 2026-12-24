@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -18,12 +19,13 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiPayloadTooLargeResponse,
+  ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
 import { minutes, Throttle } from '@nestjs/throttler';
 import { ApiProtected } from '../common/api-protected.decorator.js';
 import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
 import { apiNotFound, invalidId } from './apis.controller.js';
-import { EndpointDto } from './dto/endpoint.dto.js';
+import { EndpointDto, OpenApiLinkDto } from './dto/endpoint.dto.js';
 import { EndpointsService } from './endpoints.service.js';
 
 const FIVE_MEGABYTES = 5 * 1024 * 1024;
@@ -84,6 +86,42 @@ export class EndpointsController {
       apiId,
       file.buffer.toString('utf8'),
     );
+  }
+
+  @Post('openapi/link')
+  @HttpCode(200)
+  // Each call makes us visit someone's server.
+  @Throttle({ default: { limit: 20, ttl: minutes(1) } })
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({
+    summary: 'Import an OpenAPI file from a link (members and owners)',
+    description:
+      "The file must be public and at most 1 MB. We never send the API's saved credential. Replaces the API's current endpoints.",
+  })
+  @ApiOkResponse({ type: [EndpointDto] })
+  @ApiBadRequestResponse({
+    description: 'Invalid link, or a file we cannot read',
+    example: {
+      message: ['url must be an https address without a login'],
+      error: 'Bad Request',
+      statusCode: 400,
+    },
+  })
+  @ApiUnprocessableEntityResponse({
+    description: 'Could not download the file. The message says what to fix',
+    example: {
+      message: 'File not found',
+      error: 'Unprocessable Entity',
+      statusCode: 422,
+    },
+  })
+  importLink(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+    @Body() dto: OpenApiLinkDto,
+  ): Promise<EndpointDto[]> {
+    return this.endpointsService.importLink(workspaceId, apiId, dto.url);
   }
 
   @Get('endpoints')

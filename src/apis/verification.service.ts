@@ -1,38 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
-import {
-  safeGet,
-  SafeGetError,
-  type SafeGetFailure,
-  type SafeResponse,
-} from '../common/safe-get.js';
+import { downloadFile } from '../common/download-file.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ApisService } from './apis.service.js';
-
-const FAILURES: Record<SafeGetFailure, string> = {
-  BLOCKED_ADDRESS: 'This host points to a private address',
-  TIMEOUT: 'Your server took too long to answer',
-  TOO_LARGE: 'The file is too large. It should contain only the code',
-  UNREACHABLE: 'Could not connect. Check the address and its https certificate',
-};
-
-/** Says what is wrong with the reply, or returns null if the code is there. */
-function findProblem({ status, body }: SafeResponse, code: string) {
-  if (status === 404) {
-    return 'File not found';
-  }
-  if (status === 401 || status === 403) {
-    return 'The file must be public, but your server refused access';
-  }
-  if (status >= 300 && status < 400) {
-    return 'The file must not redirect to another address';
-  }
-  if (status !== 200) {
-    return `Your server answered with status ${status}`;
-  }
-  return body.trim() === code ? null : 'The file has the wrong content';
-}
 
 // Verified once per host, for all of a workspace's APIs on that host.
 @Injectable()
@@ -77,9 +48,9 @@ export class VerificationService {
     }
 
     const { host, fileUrl, code } = verification;
-    const problem = await this.checkFile(fileUrl, code);
-    if (problem) {
-      throw new UnprocessableEntityException(problem);
+    const content = await downloadFile(fileUrl);
+    if (content.trim() !== code) {
+      throw new UnprocessableEntityException('The file has the wrong content');
     }
 
     const verifiedAt = new Date();
@@ -99,16 +70,5 @@ export class VerificationService {
       }
     });
     return { ...verification, verifiedAt };
-  }
-
-  private async checkFile(fileUrl: string, code: string) {
-    try {
-      return findProblem(await safeGet(fileUrl), code);
-    } catch (error) {
-      if (error instanceof SafeGetError) {
-        return FAILURES[error.reason];
-      }
-      throw error;
-    }
   }
 }

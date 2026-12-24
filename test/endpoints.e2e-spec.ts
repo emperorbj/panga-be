@@ -6,8 +6,15 @@ import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { EndpointsService } from './../src/apis/endpoints.service.js';
 import { AppModule } from './../src/app.module.js';
+import { safeGet } from './../src/common/safe-get.js';
 import type { Role } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
+
+// These tests decide what the address in a link answers.
+vi.mock('./../src/common/safe-get.js', async (original) => ({
+  ...(await original<typeof import('./../src/common/safe-get.js')>()),
+  safeGet: vi.fn(),
+}));
 
 describe('API endpoints (e2e)', () => {
   let app: INestApplication<App>;
@@ -37,11 +44,21 @@ describe('API endpoints (e2e)', () => {
       .set('Authorization', `Bearer ${token}`)
       .attach('file', Buffer.from(content), 'openapi.yaml');
 
+  const importLink = (url: unknown, token = member.token, id = apiId) =>
+    request(app.getHttpServer())
+      .post(`/workspaces/${workspaceId}/apis/${id}/openapi/link`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ url });
+
+  const linkAnswers = (status: number, body = '') =>
+    vi.mocked(safeGet).mockResolvedValue({ status, headers: {}, body });
+
   const list = (token = member.token, id = apiId) =>
     request(app.getHttpServer())
       .get(`/workspaces/${workspaceId}/apis/${id}/endpoints`)
       .set('Authorization', `Bearer ${token}`);
 
+  const link = 'https://api.example.test/openapi.json?version=1';
   const fileWith = (...paths: string[]) =>
     JSON.stringify({
       openapi: '3.1.0',
@@ -60,6 +77,7 @@ describe('API endpoints (e2e)', () => {
 
   // Each test gets its own workspace with one API.
   beforeEach(async () => {
+    vi.mocked(safeGet).mockReset();
     const workspace = await prisma.workspace.create({
       data: {
         name,
@@ -129,6 +147,41 @@ paths:
     await upload(Buffer.alloc(5 * 1024 * 1024 + 1)).expect(413);
   });
 
+  it('imports a file from a link', async () => {
+    linkAnswers(200, fileWith('/linked'));
+
+    const response = await importLink(link).expect(200);
+
+    expect(response.body).toMatchObject([{ path: '/linked' }]);
+    // Only the address: no credential goes with it.
+    expect(safeGet).toHaveBeenCalledExactlyOnceWith(link);
+  });
+
+  it('keeps the list when a link does not work', async () => {
+    await upload(fileWith('/old')).expect(200);
+
+    linkAnswers(404);
+    const missing = await importLink(link).expect(422);
+    expect(missing.body.message).toBe('File not found');
+    linkAnswers(200, '<html>Docs</html>');
+    await importLink(link).expect(400);
+
+    expect((await list().expect(200)).body).toMatchObject([{ path: '/old' }]);
+  });
+
+  it.each([
+    'http://api.example.test/openapi.json',
+    'https://user:secret@api.example.test/openapi.json',
+    'file:///etc/passwd',
+    'api.example.test/openapi.json',
+    `https://api.example.test/${'a'.repeat(2048)}`,
+    null,
+    undefined,
+  ])('rejects the link %s', async (url) => {
+    await importLink(url).expect(400);
+    expect(safeGet).not.toHaveBeenCalled();
+  });
+
   it('never mixes two files uploaded at once', async () => {
     const endpoints = app.get(EndpointsService);
     const auth = app.get(AuthenticationContext);
@@ -171,9 +224,13 @@ paths:
     await upload(file, viewer.token).expect(403);
     await list(outsider.token).expect(404);
     await upload(file, outsider.token).expect(404);
+    await importLink(link, viewer.token).expect(403);
+    await importLink(link, outsider.token).expect(404);
 
     // Another workspace's API, through your own workspace.
     await list(member.token, theirs.id).expect(404);
     await upload(file, member.token, theirs.id).expect(404);
+    await importLink(link, member.token, theirs.id).expect(404);
+    expect(safeGet).not.toHaveBeenCalled();
   });
 });

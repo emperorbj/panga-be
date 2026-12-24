@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -22,6 +23,7 @@ import { ApiProtected } from '../common/api-protected.decorator.js';
 import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
 import { ApisService } from './apis.service.js';
 import { ApiDto, CreateApiDto, UpdateApiDto } from './dto/api.dto.js';
+import { SaveCredentialDto } from './dto/credential.dto.js';
 
 const invalidInput = {
   description: 'Invalid input',
@@ -101,7 +103,8 @@ export class ApisController {
   @RequireWorkspaceRole('MEMBER')
   @ApiOperation({
     summary: 'Edit an API (members and owners)',
-    description: 'Send only the fields you want to change.',
+    description:
+      'Send only the fields you want to change. Moving to a different host or port removes the saved credential.',
   })
   @ApiOkResponse({ type: ApiDto })
   @ApiBadRequestResponse(invalidInput)
@@ -126,5 +129,44 @@ export class ApisController {
     @Param('apiId', ParseUUIDPipe) apiId: string,
   ): Promise<void> {
     await this.apisService.remove(workspaceId, apiId);
+  }
+
+  @Put(':apiId/credentials')
+  @HttpCode(204)
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({
+    summary: 'Save or replace the credential for scans (members and owners)',
+    description: 'Stored encrypted and never sent back.',
+  })
+  @ApiNoContentResponse({ description: 'Saved' })
+  @ApiBadRequestResponse({
+    description: 'Invalid input',
+    example: {
+      message: ['secret must be plain text without spaces'],
+      error: 'Bad Request',
+      statusCode: 400,
+    },
+  })
+  async saveCredential(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+    @Body() dto: SaveCredentialDto,
+  ): Promise<void> {
+    await this.apisService.saveCredential(workspaceId, apiId, dto);
+  }
+
+  @Delete(':apiId/credentials')
+  @HttpCode(204)
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({ summary: 'Remove the saved credential (members and owners)' })
+  @ApiNoContentResponse({ description: 'Removed' })
+  @ApiBadRequestResponse(invalidId)
+  async removeCredential(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+  ): Promise<void> {
+    await this.apisService.removeCredential(workspaceId, apiId);
   }
 }

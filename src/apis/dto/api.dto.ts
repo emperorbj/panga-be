@@ -2,7 +2,7 @@ import { ApiProperty, PartialType } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEnum, IsNotEmpty, MaxLength } from 'class-validator';
 import { IsName } from '../../common/is-name.decorator.js';
-import { Environment } from '../../generated/prisma/client.js';
+import { CredentialType, Environment } from '../../generated/prisma/client.js';
 
 /** Puts the address in one standard form, or returns '' if we don't accept it. */
 function normalizeBaseUrl(value: unknown): string {
@@ -57,6 +57,17 @@ export class ApiDto {
 
   @ApiProperty({ enum: Environment, enumName: 'Environment' })
   environment: Environment;
+
+  @ApiProperty({
+    enum: CredentialType,
+    enumName: 'CredentialType',
+    nullable: true,
+    description: 'The kind of credential saved, or null',
+  })
+  credentialType: CredentialType | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'X-API-Key' })
+  credentialHeader: string | null;
 
   @ApiProperty()
   createdAt: Date;

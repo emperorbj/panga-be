@@ -5,15 +5,25 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CredentialCipher } from './credential-cipher.js';
 import type { CreateApiDto, UpdateApiDto } from './dto/api.dto.js';
+import type { SaveCredentialDto } from './dto/credential.dto.js';
 
 const apiFields = {
   id: true,
   name: true,
   baseUrl: true,
   environment: true,
+  credentialType: true,
+  credentialHeader: true,
   createdAt: true,
 } as const;
+
+const NO_CREDENTIAL = {
+  credentialType: null,
+  credentialHeader: null,
+  credentialEncrypted: null,
+};
 
 /** Turns the database errors we expect into clear replies. */
 function toHttpError(error: unknown): unknown {
@@ -32,7 +42,10 @@ function toHttpError(error: unknown): unknown {
 // workspace.
 @Injectable()
 export class ApisService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cipher: CredentialCipher,
+  ) {}
 
   async create(workspaceId: string, dto: CreateApiDto) {
     const { name, baseUrl, environment } = dto;
@@ -66,15 +79,43 @@ export class ApisService {
   }
 
   async update(workspaceId: string, id: string, dto: UpdateApiDto) {
+    const { name, baseUrl, environment } = dto;
     try {
-      return await this.prisma.api.update({
-        where: { id, workspaceId },
-        data: dto,
-        select: apiFields,
+      return await this.prisma.$transaction(async (tx) => {
+        // Never send a saved credential to a server it wasn't meant for.
+        const moved =
+          baseUrl && (await this.isNewServer(tx, workspaceId, id, baseUrl));
+
+        return tx.api.update({
+          where: { id, workspaceId },
+          data: {
+            name,
+            baseUrl,
+            environment,
+            ...(moved ? NO_CREDENTIAL : {}),
+          },
+          select: apiFields,
+        });
       });
     } catch (error) {
       throw toHttpError(error);
     }
+  }
+
+  async saveCredential(
+    workspaceId: string,
+    id: string,
+    { type, headerName, secret }: SaveCredentialDto,
+  ) {
+    await this.setCredential(workspaceId, id, {
+      credentialType: type,
+      credentialHeader: type === 'API_KEY' ? headerName : null,
+      credentialEncrypted: this.cipher.encrypt(secret, id),
+    });
+  }
+
+  async removeCredential(workspaceId: string, id: string) {
+    await this.setCredential(workspaceId, id, NO_CREDENTIAL);
   }
 
   async remove(workspaceId: string, id: string) {
@@ -84,5 +125,37 @@ export class ApisService {
     if (count === 0) {
       throw new NotFoundException('API not found');
     }
+  }
+
+  private async setCredential(
+    workspaceId: string,
+    id: string,
+    data: Prisma.ApiUpdateManyMutationInput,
+  ) {
+    const { count } = await this.prisma.api.updateMany({
+      where: { id, workspaceId },
+      data,
+    });
+    if (count === 0) {
+      throw new NotFoundException('API not found');
+    }
+  }
+
+  private async isNewServer(
+    tx: Prisma.TransactionClient,
+    workspaceId: string,
+    id: string,
+    baseUrl: string,
+  ) {
+    // Locks the API, so its address can't change between this check and the
+    // update.
+    const [current] = await tx.$queryRaw<{ base_url: string }[]>`
+      SELECT base_url FROM apis
+      WHERE id = ${id}::uuid AND workspace_id = ${workspaceId}::uuid
+      FOR UPDATE`;
+
+    return (
+      current && new URL(current.base_url).origin !== new URL(baseUrl).origin
+    );
   }
 }

@@ -4,6 +4,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
+import { CredentialCipher } from './../src/apis/credential-cipher.js';
 import { AppModule } from './../src/app.module.js';
 import type { Role } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
@@ -30,7 +31,7 @@ describe('APIs (e2e)', () => {
   };
 
   const send = (
-    method: 'get' | 'post' | 'patch' | 'delete',
+    method: 'get' | 'post' | 'put' | 'patch' | 'delete',
     path: string,
     token = memberToken,
     body?: object,
@@ -52,6 +53,10 @@ describe('APIs (e2e)', () => {
     expect(response.status).toBe(201);
     return response.body as { id: string; baseUrl: string };
   };
+
+  const secret = `test-token-${runId}`;
+  const saveBearer = (id: string, token = memberToken) =>
+    send('put', `/${id}/credentials`, token, { type: 'BEARER', secret });
 
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
@@ -78,6 +83,8 @@ describe('APIs (e2e)', () => {
     expect(created.body).toEqual({
       ...input,
       id: expect.any(String),
+      credentialType: null,
+      credentialHeader: null,
       createdAt: expect.any(String),
     });
     const path = `/${created.body.id}`;
@@ -146,6 +153,8 @@ describe('APIs (e2e)', () => {
     await send('post', '', viewer, newApi()).expect(403);
     await send('patch', `/${id}`, viewer, { name: 'Mine' }).expect(403);
     await send('delete', `/${id}`, viewer).expect(403);
+    await saveBearer(id, viewer).expect(403);
+    await send('delete', `/${id}/credentials`, viewer).expect(403);
   });
 
   it('keeps out people from outside the workspace', async () => {
@@ -157,6 +166,8 @@ describe('APIs (e2e)', () => {
     await send('post', '', outsider, newApi()).expect(404);
     await send('patch', `/${id}`, outsider, { name: 'Mine' }).expect(404);
     await send('delete', `/${id}`, outsider).expect(404);
+    await saveBearer(id, outsider).expect(404);
+    await send('delete', `/${id}/credentials`, outsider).expect(404);
   });
 
   it("cannot reach another workspace's API through your own", async () => {
@@ -173,10 +184,88 @@ describe('APIs (e2e)', () => {
       },
       select: { apis: { select: { id: true } } },
     });
-    const path = `/${other.apis[0].id}`;
+    const { id } = other.apis[0];
+    const path = `/${id}`;
 
     await send('get', path).expect(404);
     await send('patch', path, memberToken, { name: 'Mine' }).expect(404);
     await send('delete', path).expect(404);
+    await saveBearer(id).expect(404);
+    await send('delete', `${path}/credentials`).expect(404);
+  });
+
+  it('stores a credential encrypted and never sends it back', async () => {
+    const { id } = await register();
+    await saveBearer(id).expect(204);
+
+    const response = await send('get', `/${id}`).expect(200);
+    expect(response.body.credentialType).toBe('BEARER');
+    expect(response.text).not.toContain(secret);
+
+    const stored = await prisma.api.findUniqueOrThrow({ where: { id } });
+    expect(JSON.stringify(stored)).not.toContain(secret);
+    expect(
+      app.get(CredentialCipher).decrypt(stored.credentialEncrypted!, id),
+    ).toBe(secret);
+  });
+
+  it('replaces and removes a credential', async () => {
+    const { id } = await register();
+    await send('put', `/${id}/credentials`, memberToken, {
+      type: 'API_KEY',
+      headerName: 'X-API-Key',
+      secret,
+    }).expect(204);
+    expect((await send('get', `/${id}`)).body).toMatchObject({
+      credentialType: 'API_KEY',
+      credentialHeader: 'X-API-Key',
+    });
+
+    await saveBearer(id).expect(204);
+    expect((await send('get', `/${id}`)).body).toMatchObject({
+      credentialType: 'BEARER',
+      credentialHeader: null,
+    });
+
+    await send('delete', `/${id}/credentials`).expect(204);
+    const stored = await prisma.api.findUniqueOrThrow({ where: { id } });
+    expect(stored).toMatchObject({
+      credentialType: null,
+      credentialEncrypted: null,
+    });
+  });
+
+  it('removes the credential only when the API moves to another server', async () => {
+    const { id, baseUrl } = await register();
+    await saveBearer(id).expect(204);
+
+    const samePlace = await send('patch', `/${id}`, memberToken, {
+      name: 'Renamed',
+      baseUrl: `${baseUrl}/v2`,
+    }).expect(200);
+    expect(samePlace.body.credentialType).toBe('BEARER');
+
+    const moved = await send('patch', `/${id}`, memberToken, {
+      baseUrl: `https://${randomUUID()}.example.test`,
+    }).expect(200);
+    expect(moved.body.credentialType).toBeNull();
+    const stored = await prisma.api.findUniqueOrThrow({ where: { id } });
+    expect(stored.credentialEncrypted).toBeNull();
+  });
+
+  it.each([
+    { type: 'BEARER' },
+    { type: 'BEARER', secret: '' },
+    { type: 'BEARER', secret: 'Bearer abc' },
+    { type: 'BEARER', secret: 'abc\r\nX-Evil: 1' },
+    { type: 'PASSWORD', secret: 'abc' },
+    { type: 'API_KEY', secret: 'abc' },
+    { type: 'API_KEY', secret: 'abc', headerName: 'X-Key: 1' },
+    { type: 'API_KEY', secret: 'abc', headerName: 'Host' },
+  ])('rejects the credential %o', async (credential) => {
+    const { id } = await register();
+    await send('put', `/${id}/credentials`, memberToken, credential).expect(
+      400,
+    );
   });
 });

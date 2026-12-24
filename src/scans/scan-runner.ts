@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Injectable } from '@nestjs/common';
 import { CredentialCipher } from '../apis/credential-cipher.js';
+import { isHostVerified } from '../apis/is-host-verified.js';
 import { safeGet, SafeGetError } from '../common/safe-get.js';
 import type {
   Api,
@@ -86,7 +87,7 @@ export class ScanRunner {
     }
     const { api, results } = scan;
 
-    if (!(await this.isVerified(api))) {
+    if (!(await isHostVerified(this.prisma, api))) {
       return this.finish(scanId, 'HOST_NOT_VERIFIED');
     }
     await this.prisma.scan.update({
@@ -124,14 +125,6 @@ export class ScanRunner {
       }
     }
     await this.finish(scanId);
-  }
-
-  private async isVerified({ workspaceId, baseUrl }: Api): Promise<boolean> {
-    const { host } = new URL(baseUrl);
-    const verification = await this.prisma.hostVerification.findUnique({
-      where: { workspaceId_host: { workspaceId, host } },
-    });
-    return Boolean(verification?.verifiedAt);
   }
 
   /** Saves the endpoints we won't call, and returns the ones we will. */

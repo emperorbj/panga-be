@@ -17,6 +17,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { envSchema } from './config/env.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ScansModule } from './scans/scans.module.js';
+import { QueueConnectionModule } from './scans/scan-queue.js';
 import { UsersModule } from './users/users.module.js';
 import { WorkspacesModule } from './workspaces/workspaces.module.js';
 
@@ -36,6 +37,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
       },
     ]),
     PrismaModule,
+    QueueConnectionModule,
     AuthModule,
     AuditModule,
     UsersModule,

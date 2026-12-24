@@ -1,0 +1,5 @@
+-- AlterEnum
+ALTER TYPE "AuditAction" ADD VALUE 'SCAN_STARTED';
+
+-- AlterEnum
+ALTER TYPE "ScanProblem" ADD VALUE 'INTERNAL_ERROR';

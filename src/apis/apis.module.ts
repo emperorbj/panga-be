@@ -14,6 +14,5 @@ import { VerificationService } from './verification.service.js';
     EndpointsService,
     VerificationService,
   ],
-  exports: [CredentialCipher],
 })
 export class ApisModule {}

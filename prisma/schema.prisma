@@ -38,6 +38,7 @@ enum AuditAction {
   CREDENTIAL_REMOVED
   HOST_VERIFIED
   OPENAPI_IMPORTED
+  SCAN_STARTED
 }
 
 enum HttpMethod {
@@ -231,8 +232,9 @@ enum ScanProblem {
   NEEDS_PATH_VALUE
   LIMIT_REACHED
 
-  // The whole scan was refused
+  // The whole scan failed
   HOST_NOT_VERIFIED
+  INTERNAL_ERROR
 }
 
 model Scan {

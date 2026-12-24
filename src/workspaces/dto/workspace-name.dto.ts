@@ -1,6 +1,6 @@
-import { IsWorkspaceName } from './workspace-name.decorator.js';
+import { IsName } from '../../common/is-name.decorator.js';
 
 export class WorkspaceNameDto {
-  @IsWorkspaceName()
+  @IsName('Shop Team')
   name: string;
 }

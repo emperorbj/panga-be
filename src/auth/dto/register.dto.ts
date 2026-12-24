@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
-import { IsWorkspaceName } from '../../workspaces/dto/workspace-name.decorator.js';
+import { IsName } from '../../common/is-name.decorator.js';
 
 export class RegisterDto {
   @ApiProperty({ example: 'ada@shop.com', format: 'email', maxLength: 254 })
@@ -22,6 +22,6 @@ export class RegisterDto {
   @MaxLength(128)
   password: string;
 
-  @IsWorkspaceName()
+  @IsName('Shop Team')
   workspaceName: string;
 }

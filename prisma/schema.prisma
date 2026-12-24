@@ -13,6 +13,12 @@ enum Role {
   VIEWER
 }
 
+enum Environment {
+  PRODUCTION
+  STAGING
+  DEVELOPMENT
+}
+
 model User {
   id               String            @id @default(uuid(7)) @db.Uuid
   email            String            @unique
@@ -33,6 +39,7 @@ model Workspace {
   createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   memberships Membership[]
   invitations WorkspaceInvitation[]
+  apis        Api[]
 
   @@map("workspaces")
 }
@@ -110,4 +117,17 @@ model WorkspaceInvitation {
 
   @@index([workspaceId])
   @@map("workspace_invitations")
+}
+
+model Api {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  workspaceId String      @map("workspace_id") @db.Uuid
+  name        String
+  baseUrl     String      @map("base_url")
+  environment Environment
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, baseUrl])
+  @@map("apis")
 }

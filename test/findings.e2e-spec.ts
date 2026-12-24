@@ -103,6 +103,43 @@ describe('Findings (e2e)', () => {
     await app.close();
   });
 
+  it.each([
+    ['json', 'application/json; charset=utf-8'],
+    ['csv', 'text/csv; charset=utf-8'],
+    ['html', 'text/html; charset=utf-8'],
+  ])('downloads the findings as %s', async (format, type) => {
+    await addFinding('TOKEN_EXPOSED', '/open');
+    await addFinding('TOKEN_EXPOSED', '/fixed', 'FIXED');
+    const viewer = await createUser('VIEWER');
+
+    const { headers, body } = await show(
+      `findings/export?format=${format}&status=OPEN`,
+      viewer,
+    )
+      .buffer(true)
+      .parse((res, done) => {
+        res.setEncoding('utf8');
+        let text = '';
+        res.on('data', (part: string) => (text += part));
+        res.on('end', () => done(null, text));
+      })
+      .expect(200);
+
+    expect(headers['content-type']).toBe(type);
+    expect(headers['content-disposition']).toBe(
+      `attachment; filename="findings.${format}"`,
+    );
+    expect(body).toContain('/open');
+    expect(body).not.toContain('/fixed');
+  });
+
+  it('refuses other formats, and people from other workspaces', async () => {
+    await show('findings/export?format=pdf').expect(400);
+    await show('findings/export').expect(400);
+    await show('findings/export?format=csv', await createUser()).expect(404);
+    await show('findings/export?format=csv', member, randomUUID()).expect(404);
+  });
+
   it('lists findings by severity, and filters them', async () => {
     const info = await addFinding('PERSONAL_DATA', '/a');
     const high = await addFinding('TOKEN_EXPOSED', '/b', 'FIXED');

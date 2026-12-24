@@ -50,6 +50,14 @@ export class FindingFilterDto {
   severity?: Severity;
 }
 
+const EXPORT_FORMATS = ['json', 'csv', 'html'] as const;
+
+export class ExportFindingsDto extends FindingFilterDto {
+  @ApiProperty({ enum: EXPORT_FORMATS })
+  @IsIn(EXPORT_FORMATS)
+  format: (typeof EXPORT_FORMATS)[number];
+}
+
 export class UpdateFindingDto {
   @ApiProperty({ enum: USER_STATUSES })
   @IsIn(USER_STATUSES)

@@ -1,8 +1,13 @@
-import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import {
+  InjectQueue,
+  OnWorkerEvent,
+  Processor,
+  WorkerHost,
+} from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import type { Job } from 'bullmq';
+import type { Job, Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { SCAN_QUEUE, type ScanJob } from './scan-queue.js';
+import { ALERT_QUEUE, SCAN_QUEUE, type ScanJob } from './scan-queue.js';
 import { ScanRunner } from './scan-runner.js';
 
 /** Takes scans from the queue and runs them, up to 5 at once. */
@@ -17,12 +22,20 @@ export class ScanProcessor extends WorkerHost {
   constructor(
     private readonly runner: ScanRunner,
     private readonly prisma: PrismaService,
+    @InjectQueue(ALERT_QUEUE) private readonly alerts: Queue<ScanJob>,
   ) {
     super();
   }
 
   async process(job: Job<ScanJob>): Promise<void> {
     await this.runner.run(job.data.scanId);
+    // If this fails, the job runs again. The scan is done by then, so only
+    // this line is repeated.
+    await this.queueAlert(job.data);
+  }
+
+  private async queueAlert({ scanId }: ScanJob): Promise<void> {
+    await this.alerts.add('alert', { scanId }, { jobId: scanId });
   }
 
   @OnWorkerEvent('failed')
@@ -41,8 +54,10 @@ export class ScanProcessor extends WorkerHost {
           finishedAt: new Date(),
         },
       });
+      // It may have found something before it failed.
+      await this.queueAlert(job.data);
     } catch (cause) {
-      this.logger.error('Could not mark the scan as failed', cause);
+      this.logger.error('Could not finish the failed scan', cause);
     }
   }
 }

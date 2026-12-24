@@ -4,6 +4,7 @@ import type { Env } from '../config/env.js';
 
 export const SCAN_QUEUE = 'scans';
 export const SCHEDULE_QUEUE = 'schedule';
+export const ALERT_QUEUE = 'alerts';
 
 /** What a job holds. Everything else stays in Postgres. */
 export interface ScanJob {
@@ -25,6 +26,18 @@ export const ScanQueueModule = BullModule.registerQueue({
     attempts: 3,
     backoff: { type: 'exponential', delay: 5000 },
     // Postgres has the history, so Redis only keeps unfinished jobs.
+    removeOnComplete: true,
+    removeOnFail: true,
+  },
+});
+
+/** Emails about scans. Only the worker adds and sends them. */
+export const AlertQueueModule = BullModule.registerQueue({
+  name: ALERT_QUEUE,
+  defaultJobOptions: {
+    // Waits 30 seconds, then twice as long each time: about an hour in all.
+    attempts: 8,
+    backoff: { type: 'exponential', delay: 30_000 },
     removeOnComplete: true,
     removeOnFail: true,
   },

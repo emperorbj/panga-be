@@ -7,9 +7,11 @@ import type { Queue } from 'bullmq';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
-import type { Role } from './../src/generated/prisma/client.js';
+import { EmailSender } from './../src/email/email-sender.js';
+import type { FindingChange, Role } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import {
+  ALERT_QUEUE,
   SCAN_QUEUE,
   SCHEDULE_QUEUE,
   type ScanJob,
@@ -25,6 +27,8 @@ describe('Scans (e2e)', () => {
   let workspaceId: string;
   let apiId: string;
   let member: string;
+
+  const sendEmail = vi.fn<EmailSender['send']>();
 
   const runId = randomUUID();
   const name = `Shop Team ${runId}`;
@@ -72,7 +76,7 @@ describe('Scans (e2e)', () => {
   /** Runs a real worker, with a scan that does what the test wants. */
   const withWorker = async (
     run: (scanId: string) => Promise<void>,
-    test: () => Promise<void>,
+    test: (worker: TestingModule) => Promise<void>,
   ) => {
     const worker: TestingModule = await Test.createTestingModule({
       imports: [WorkerModule],
@@ -81,6 +85,8 @@ describe('Scans (e2e)', () => {
       .useValue(redis)
       .overrideProvider(ScanRunner)
       .useValue({ run })
+      .overrideProvider(EmailSender)
+      .useValue({ send: sendEmail })
       // It could start scans of the real APIs in this database.
       .overrideProvider(ScheduleProcessor)
       .useValue({})
@@ -88,11 +94,13 @@ describe('Scans (e2e)', () => {
     worker.useLogger(false);
     await worker.init();
     try {
-      await test();
+      await test(worker);
     } finally {
-      await worker
-        .get<Queue>(getQueueToken(SCHEDULE_QUEUE))
-        .obliterate({ force: true });
+      for (const name of [SCHEDULE_QUEUE, ALERT_QUEUE]) {
+        await worker
+          .get<Queue>(getQueueToken(name))
+          .obliterate({ force: true });
+      }
       await worker.close();
     }
   };
@@ -112,6 +120,7 @@ describe('Scans (e2e)', () => {
   });
 
   beforeEach(async () => {
+    sendEmail.mockReset();
     await queue.obliterate({ force: true });
     const workspace = await prisma.workspace.create({
       data: {
@@ -251,6 +260,119 @@ describe('Scans (e2e)', () => {
     );
 
     expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  describe('alerts', () => {
+    const addChange = async (
+      scanId: string,
+      rule: string,
+      path: string,
+      change: FindingChange,
+    ) => {
+      await prisma.scanChange.create({
+        data: {
+          change,
+          scan: { connect: { id: scanId } },
+          finding: {
+            create: {
+              apiId,
+              method: 'GET',
+              path,
+              rule,
+              evidence: 'What we saw',
+              firstSeenAt: new Date(),
+              lastSeenAt: new Date(),
+            },
+          },
+        },
+      });
+    };
+
+    it('emails the owners about new and reopened serious findings', async () => {
+      await createUser('OWNER');
+      await createUser('OWNER');
+      const owners = await prisma.user.findMany({
+        where: { memberships: { some: { workspaceId, role: 'OWNER' } } },
+      });
+      await start().expect(201);
+
+      const run = async (scanId: string) => {
+        await addChange(scanId, 'TOKEN_EXPOSED', '/reopened', 'REOPENED');
+        await addChange(scanId, 'AUTH_NOT_ENFORCED', '/new', 'NEW');
+        await addChange(scanId, 'AUTH_NOT_ENFORCED', '/fixed', 'FIXED');
+        await addChange(scanId, 'NO_HSTS', '/low', 'NEW');
+      };
+      await withWorker(run, () =>
+        vi.waitFor(() => expect(sendEmail).toHaveBeenCalledOnce()),
+      );
+
+      const [{ to, subject, text }] = sendEmail.mock.calls[0];
+      expect(to.toSorted()).toEqual(owners.map(({ email }) => email).sort());
+      expect(subject).toBe('2 serious problems found in Shop API');
+      // The most serious first.
+      expect(text).toMatch(/GET \/new[^]*GET \/reopened/);
+      expect(text).not.toMatch(/\/fixed|\/low|What we saw/);
+    });
+
+    it('sends nothing when nothing serious is new', async () => {
+      await createUser('OWNER');
+      const { body } = await start().expect(201);
+
+      await withWorker(
+        (scanId) => addChange(scanId, 'NO_HSTS', '/low', 'NEW'),
+        async (worker) => {
+          const alerts = worker.get<Queue>(getQueueToken(ALERT_QUEUE));
+          const add = vi.spyOn(alerts, 'add');
+          await vi.waitFor(async () => {
+            expect(await queue.getJob(body.id)).toBeUndefined();
+            expect(await alerts.getJob(body.id)).toBeUndefined();
+            expect(add).toHaveBeenCalled();
+          });
+        },
+      );
+
+      expect(sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('tries again when the email fails, and leaves the scan alone', async () => {
+      await createUser('OWNER');
+      const { body } = await start().expect(201);
+      sendEmail.mockRejectedValueOnce(new Error('Brevo is down'));
+      const run = vi.fn(async (scanId: string) => {
+        await addChange(scanId, 'AUTH_NOT_ENFORCED', '/new', 'NEW');
+        await prisma.scan.update({
+          where: { id: scanId },
+          data: { status: 'COMPLETED', finishedAt: new Date() },
+        });
+      });
+
+      await withWorker(run, async (worker) => {
+        const alerts = worker.get<Queue>(getQueueToken(ALERT_QUEUE));
+        await vi.waitFor(async () => {
+          expect(sendEmail).toHaveBeenCalledOnce();
+          // Waiting for its second try. Don't wait 30 seconds for it.
+          await (await alerts.getJob(body.id))!.promote();
+        });
+        await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(2));
+      });
+
+      expect(run).toHaveBeenCalledOnce();
+      expect(await getScans()).toMatchObject([{ status: 'COMPLETED' }]);
+    });
+
+    it('also emails about what a failed scan found', async () => {
+      await createUser('OWNER');
+      queue.jobsOpts = { ...queue.jobsOpts, attempts: 1 };
+      await start().expect(201);
+
+      await withWorker(
+        async (scanId) => {
+          await addChange(scanId, 'AUTH_NOT_ENFORCED', '/new', 'NEW');
+          throw new Error('Crash');
+        },
+        () => vi.waitFor(() => expect(sendEmail).toHaveBeenCalledOnce()),
+      );
+    });
   });
 
   it('refuses a host that is not verified', async () => {

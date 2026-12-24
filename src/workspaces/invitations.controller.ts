@@ -17,6 +17,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
 import { ApiProtected } from '../common/api-protected.decorator.js';
 import { MyWorkspaceDto } from '../users/dto/me-response.dto.js';
@@ -38,11 +39,20 @@ export class InvitationsController {
   @RequireWorkspaceRole('OWNER')
   @ApiOperation({
     summary: 'Create an invite link token (owners only)',
-    description: 'Works once and expires after 7 days.',
+    description:
+      'Works once and expires after 7 days. With an email, panga also sends it, up to 20 times a day per workspace.',
   })
   @ApiCreatedResponse({ type: CreatedInvitationDto })
+  @ApiTooManyRequestsResponse({
+    description: 'Too many requests, or too many invitation emails today',
+    example: {
+      message: 'This workspace has sent 20 invitation emails today',
+      error: 'Too Many Requests',
+      statusCode: 429,
+    },
+  })
   @ApiBadRequestResponse({
-    description: 'Invalid role',
+    description: 'Invalid role or email',
     example: {
       message: ['role must be one of the following values: MEMBER, VIEWER'],
       error: 'Bad Request',
@@ -53,7 +63,7 @@ export class InvitationsController {
     @Param('workspaceId') workspaceId: string,
     @Body() dto: CreateInvitationDto,
   ): Promise<CreatedInvitationDto> {
-    return this.invitationsService.create(workspaceId, dto.role);
+    return this.invitationsService.create(workspaceId, dto);
   }
 
   @Get('workspaces/:workspaceId/invitations')

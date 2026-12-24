@@ -45,6 +45,10 @@ jobs:
       TOTP_ENCRYPTION_KEY: ci-only-totp-key-that-is-at-least-32-characters
       # base64 of "ci-only-credentials-key-32-bytes"
       CREDENTIALS_ENCRYPTION_KEY: Y2ktb25seS1jcmVkZW50aWFscy1rZXktMzItYnl0ZXM=
+      # Tests never send real emails.
+      BREVO_API_KEY: ci-only
+      BREVO_SENDER_EMAIL: ci@example.com
+      BREVO_SENDER_NAME: CI
 
     steps:
       - uses: actions/checkout@v7

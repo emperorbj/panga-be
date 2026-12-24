@@ -12,11 +12,13 @@ import {
   RULES_BY_ID,
 } from './describe-finding.js';
 import type {
+  ExportFindingsDto,
   FindingFilterDto,
   ScoreDto,
   TrackedFindingDto,
   UpdateFindingDto,
 } from './dto/finding.dto.js';
+import { toCsv, toHtml } from './export-findings.js';
 import { getScore } from './score.js';
 
 const TREND_LENGTH = 50;
@@ -44,8 +46,33 @@ export class FindingsService {
   async list(
     workspaceId: string,
     apiId: string,
-    { status, severity }: FindingFilterDto,
+    filter: FindingFilterDto,
   ): Promise<TrackedFindingDto[]> {
+    return (await this.find(workspaceId, apiId, filter)).findings;
+  }
+
+  /** Returns the same findings as list(), as the text of a file. */
+  async export(
+    workspaceId: string,
+    apiId: string,
+    { format, ...filter }: ExportFindingsDto,
+  ): Promise<string> {
+    const { name, findings } = await this.find(workspaceId, apiId, filter);
+    switch (format) {
+      case 'json':
+        return JSON.stringify(findings, null, 2);
+      case 'csv':
+        return toCsv(findings);
+      case 'html':
+        return toHtml(name, findings, new Date());
+    }
+  }
+
+  private async find(
+    workspaceId: string,
+    apiId: string,
+    { status, severity }: FindingFilterDto,
+  ): Promise<{ name: string; findings: TrackedFindingDto[] }> {
     // The severity is in the code, so look for the rules that have it.
     const rules = [...RULES_BY_ID.values()].filter(
       (rule) => !severity || rule.severity === severity,
@@ -53,6 +80,7 @@ export class FindingsService {
     const api = await this.prisma.api.findUnique({
       where: { id: apiId, workspaceId },
       select: {
+        name: true,
         findings: {
           where: { status, rule: { in: rules.map(({ id }) => id) } },
           orderBy: [{ path: 'asc' }, { method: 'asc' }, { rule: 'asc' }],
@@ -62,7 +90,10 @@ export class FindingsService {
     if (!api) {
       throw new NotFoundException('API not found');
     }
-    return api.findings.flatMap(toDto).sort(bySeverity);
+    return {
+      name: api.name,
+      findings: api.findings.flatMap(toDto).sort(bySeverity),
+    };
   }
 
   /** Saves what a user decided about a finding. */

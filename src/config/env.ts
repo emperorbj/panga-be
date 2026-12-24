@@ -19,6 +19,9 @@ export const envSchema = z.object({
     .refine((key) => Buffer.from(key, 'base64').length === 32, {
       error: 'must be 32 bytes in base64',
     }),
+  BREVO_API_KEY: z.string().min(1),
+  BREVO_SENDER_EMAIL: z.email(),
+  BREVO_SENDER_NAME: z.string().min(1),
 });
 
 export type Env = z.infer<typeof envSchema>;

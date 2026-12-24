@@ -191,6 +191,94 @@ describe('Audit log (e2e)', () => {
     }
   });
 
+  describe('GET /audit-logs', () => {
+    const show = (query = '', token = owner.token, id = workspaceId) =>
+      request(app.getHttpServer())
+        .get(`/workspaces/${id}/audit-logs${query}`)
+        .set('Authorization', `Bearer ${token}`);
+
+    it('shows who did what', async () => {
+      await send('patch', `/workspaces/${workspaceId}`, {
+        name: `New ${runId}`,
+      }).expect(200);
+
+      const { body } = await show().expect(200);
+
+      expect(body).toEqual({
+        entries: [
+          {
+            id: expect.any(String),
+            action: 'WORKSPACE_RENAMED',
+            actor: {
+              id: owner.id,
+              email: expect.stringContaining('@example.test'),
+            },
+            targetId: workspaceId,
+            details: { name: `New ${runId}` },
+            createdAt: expect.any(String),
+          },
+        ],
+        nextCursor: null,
+      });
+    });
+
+    it('shows 50 per page, newest first, each entry once', async () => {
+      // Many at the same moment, which is where paging can go wrong.
+      await prisma.auditLog.createMany({
+        data: Array.from({ length: 101 }, (_, i) => ({
+          workspaceId,
+          action: 'API_UPDATED' as const,
+          targetId: randomUUID(),
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, Math.floor(i / 40))),
+        })),
+      });
+
+      const pages = [];
+      let cursor: string | null = null;
+      do {
+        const page: request.Response = await show(
+          cursor ? `?cursor=${cursor}` : '',
+        ).expect(200);
+        pages.push(page.body.entries);
+        cursor = page.body.nextCursor;
+      } while (cursor);
+
+      expect(pages.map((page) => page.length)).toEqual([50, 50, 1]);
+      const all = pages.flat();
+      expect(new Set(all.map(({ id }) => id)).size).toBe(101);
+      const times: string[] = all.map(({ createdAt }) => createdAt);
+      expect(times).toEqual(times.toSorted((a, b) => b.localeCompare(a)));
+    });
+
+    it('is only for owners', async () => {
+      const guest = await createUser();
+      await show('', guest.token).expect(404);
+      await prisma.membership.create({
+        data: { userId: guest.id, workspaceId, role: 'MEMBER' },
+      });
+      await show('', guest.token).expect(403);
+    });
+
+    it('never shows entries from another workspace', async () => {
+      const other = await prisma.workspace.create({
+        data: {
+          name,
+          auditLogs: {
+            create: { action: 'API_CREATED', targetId: randomUUID() },
+          },
+        },
+        include: { auditLogs: true },
+      });
+
+      const { body } = await show(`?cursor=${other.auditLogs[0].id}`).expect(
+        200,
+      );
+
+      expect(body.entries).toEqual([]);
+      await show('?cursor=abc').expect(400);
+    });
+  });
+
   it('records nothing when the change is refused', async () => {
     const base = `/workspaces/${workspaceId}`;
 

@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
+import { EmailSender } from './../src/email/email-sender.js';
 import type { Role } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 
@@ -13,6 +14,7 @@ describe('Workspace invitations (e2e)', () => {
   let prisma: PrismaService;
   let workspaceId: string;
   let ownerToken: string;
+  const sendEmail = vi.fn<EmailSender['send']>();
 
   const runId = randomUUID();
   const name = `Shop Team ${runId}`;
@@ -56,7 +58,10 @@ describe('Workspace invitations (e2e)', () => {
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(EmailSender)
+      .useValue({ send: sendEmail })
+      .compile();
 
     app = moduleFixture.createNestApplication();
     await app.init();
@@ -64,6 +69,10 @@ describe('Workspace invitations (e2e)', () => {
 
     ({ id: workspaceId } = await prisma.workspace.create({ data: { name } }));
     ownerToken = await createUser('OWNER');
+  });
+
+  beforeEach(() => {
+    sendEmail.mockReset();
   });
 
   afterAll(async () => {
@@ -149,6 +158,88 @@ describe('Workspace invitations (e2e)', () => {
     await send('post', path, user, { role: 'MEMBER' }).expect(status);
     await send('get', path, user).expect(status);
     await send('delete', `${path}/${id}`, user).expect(status);
+  });
+
+  describe('with an email', () => {
+    const inviteByEmail = (email: unknown, id = workspaceId) =>
+      send('post', `/workspaces/${id}/invitations`, ownerToken, {
+        role: 'VIEWER',
+        email,
+      });
+
+    it('sends a token that works', async () => {
+      const { body } = await inviteByEmail(' Tunde@Example.test ').expect(201);
+
+      expect(body.emailSent).toBe(true);
+      expect(sendEmail).toHaveBeenCalledExactlyOnceWith({
+        to: ['tunde@example.test'],
+        subject: `Join ${name} on panga`,
+        text: expect.stringContaining(body.token),
+      });
+      await accept(await createUser(), body.token).expect(200);
+    });
+
+    it('still makes the invitation when the email fails', async () => {
+      sendEmail.mockRejectedValue(new Error('Brevo is down'));
+
+      const { body } = await inviteByEmail('tunde@example.test').expect(201);
+
+      expect(body.emailSent).toBe(false);
+      await accept(await createUser(), body.token).expect(200);
+    });
+
+    it('sends nothing without an email', async () => {
+      expect(await invite()).toMatchObject({ emailSent: false });
+      const { body } = await inviteByEmail(null).expect(201);
+      expect(body.emailSent).toBe(false);
+      expect(sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('refuses something that is not an email', async () => {
+      await inviteByEmail('tunde').expect(400);
+    });
+
+    it('sends at most 20 a day for each workspace', async () => {
+      const { id } = await prisma.workspace.create({
+        data: {
+          name,
+          memberships: {
+            create: {
+              role: 'OWNER',
+              userId: (
+                await prisma.membership.findFirstOrThrow({
+                  where: { workspaceId, role: 'OWNER' },
+                })
+              ).userId,
+            },
+          },
+        },
+      });
+      const log = (count: number, createdAt: Date, details: object) =>
+        prisma.auditLog.createMany({
+          data: Array.from({ length: count }, () => ({
+            workspaceId: id,
+            action: 'INVITATION_CREATED' as const,
+            targetId: randomUUID(),
+            createdAt,
+            details,
+          })),
+        });
+      const email = 'tunde@example.test';
+      const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
+      // Old ones and ones without an email don't count.
+      await log(5, yesterday, { email });
+      await log(5, new Date(), { role: 'VIEWER' });
+      await log(19, new Date(), { email });
+
+      await inviteByEmail(email, id).expect(201);
+      await inviteByEmail(email, id).expect(429);
+
+      expect(sendEmail).toHaveBeenCalledOnce();
+      await send('post', `/workspaces/${id}/invitations`, ownerToken, {
+        role: 'VIEWER',
+      }).expect(201);
+    });
   });
 
   it("cannot cancel another workspace's invitation", async () => {

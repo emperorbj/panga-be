@@ -5,6 +5,7 @@ import type { Queue } from 'bullmq';
 import type { ScanSchedule } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import {
+  ALERT_QUEUE,
   SCAN_QUEUE,
   SCHEDULE_QUEUE,
   type ScanJob,
@@ -72,9 +73,9 @@ describe('Scheduled scans (e2e)', () => {
 
   afterAll(async () => {
     await queue.obliterate({ force: true });
-    await worker
-      .get<Queue>(getQueueToken(SCHEDULE_QUEUE))
-      .obliterate({ force: true });
+    for (const name of [SCHEDULE_QUEUE, ALERT_QUEUE]) {
+      await worker.get<Queue>(getQueueToken(name)).obliterate({ force: true });
+    }
     await prisma.workspace.deleteMany({ where: { name } });
     await worker.close();
   });

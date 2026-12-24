@@ -1,14 +1,21 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
-import { Prisma, type Role } from '../generated/prisma/client.js';
+import { EmailSender } from '../email/email-sender.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import type { CreateInvitationDto } from './dto/invitation.dto.js';
 
-const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+const ONE_DAY = 24 * 60 * 60 * 1000;
+const SEVEN_DAYS = 7 * ONE_DAY;
+const MAX_EMAILS_PER_DAY = 20;
 
 const invitationFields = {
   id: true,
@@ -22,32 +29,96 @@ const hashToken = (token: string) =>
 
 @Injectable()
 export class InvitationsService {
+  private readonly logger = new Logger(InvitationsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly emailSender: EmailSender,
   ) {}
 
-  async create(workspaceId: string, role: Role) {
+  async create(workspaceId: string, { role, email }: CreateInvitationDto) {
+    if (email) {
+      await this.checkEmailLimit(workspaceId);
+    }
     const token = randomBytes(32).toString('base64url');
 
-    return this.prisma.$transaction(async (tx) => {
-      const invitation = await tx.workspaceInvitation.create({
-        data: {
+    const { workspace, ...invitation } = await this.prisma.$transaction(
+      async (tx) => {
+        const invitation = await tx.workspaceInvitation.create({
+          data: {
+            workspaceId,
+            role,
+            tokenHash: hashToken(token),
+            expiresAt: new Date(Date.now() + SEVEN_DAYS),
+          },
+          select: {
+            ...invitationFields,
+            workspace: { select: { name: true } },
+          },
+        });
+        await this.audit.record(tx, {
           workspaceId,
-          role,
-          tokenHash: hashToken(token),
-          expiresAt: new Date(Date.now() + SEVEN_DAYS),
-        },
-        select: invitationFields,
-      });
-      await this.audit.record(tx, {
+          action: 'INVITATION_CREATED',
+          targetId: invitation.id,
+          details: { role, ...(email && { email }) },
+        });
+        return invitation;
+      },
+    );
+
+    // After the transaction, so we never send a token that isn't saved.
+    const emailSent = email
+      ? await this.sendEmail(email, workspace.name, token)
+      : false;
+    return { ...invitation, token, emailSent };
+  }
+
+  /** Stops people from using panga to send spam. */
+  private async checkEmailLimit(workspaceId: string): Promise<void> {
+    // The audit log also has the invitations that were cancelled.
+    const sent = await this.prisma.auditLog.count({
+      where: {
         workspaceId,
         action: 'INVITATION_CREATED',
-        targetId: invitation.id,
-        details: { role },
-      });
-      return { ...invitation, token };
+        createdAt: { gt: new Date(Date.now() - ONE_DAY) },
+        details: { path: ['email'], string_contains: '@' },
+      },
     });
+    if (sent >= MAX_EMAILS_PER_DAY) {
+      throw new HttpException(
+        {
+          message: `This workspace has sent ${MAX_EMAILS_PER_DAY} invitation emails today`,
+          error: 'Too Many Requests',
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private async sendEmail(
+    to: string,
+    workspaceName: string,
+    token: string,
+  ): Promise<boolean> {
+    try {
+      await this.emailSender.send({
+        to: [to],
+        subject: `Join ${workspaceName} on panga`,
+        text: [
+          `You are invited to join ${workspaceName} on panga.`,
+          'Log in to panga, or create an account, and accept the invitation with this token:',
+          token,
+          'It works once and expires after 7 days. If you did not expect this email, you can ignore it.',
+        ].join('\n\n'),
+      });
+      return true;
+    } catch (error) {
+      // The invitation still works: the owner can share the token.
+      this.logger.error('Could not send an invitation email', error);
+      return false;
+    }
   }
 
   list(workspaceId: string) {

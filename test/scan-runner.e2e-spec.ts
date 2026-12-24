@@ -7,10 +7,12 @@ import { AppModule } from './../src/app.module.js';
 import { safeGet, SafeGetError } from './../src/common/safe-get.js';
 import type {
   CredentialType,
+  FindingStatus,
   HttpMethod,
 } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import { ScanRunner } from './../src/scans/scan-runner.js';
+import { trackFindings } from './../src/scans/track-findings.js';
 
 // These tests decide what the customer's server answers, and don't wait.
 vi.mock('./../src/common/safe-get.js', async (original) => ({
@@ -160,6 +162,9 @@ describe('Scan runner (e2e)', () => {
       certificateExpiresAt: EXPIRES_AT,
       startedAt: expect.any(Date),
       finishedAt: expect.any(Date),
+      score: 100,
+      checkedEndpoints: 2,
+      totalEndpoints: 4,
       results: [
         { method: 'GET', path: '/orders', statusCode: 200, ...called },
         { method: 'POST', path: '/orders', ...none, problem: 'NOT_GET' },
@@ -257,6 +262,138 @@ describe('Scan runner (e2e)', () => {
     ]);
   });
 
+  describe('following findings', () => {
+    /** Runs a new scan in which /users answers like this. */
+    const scanUsers = async (body: string, status = 200) => {
+      vi.mocked(safeGet).mockImplementation(async (url) =>
+        url === BASE_URL ? answer() : { ...answer(status), body },
+      );
+      const scan = await prisma.scan.create({ data: { apiId } });
+      await runner.run(scan.id);
+      return prisma.scan.findUniqueOrThrow({
+        where: { id: scan.id },
+        select: {
+          score: true,
+          changes: { select: { findingId: true, change: true } },
+        },
+      });
+    };
+    const LEAK = '{ "password": "hunter2" }';
+    const getFindings = () => prisma.finding.findMany({ where: { apiId } });
+
+    beforeEach(() => addEndpoints(['GET', '/users']));
+
+    it('keeps one finding from new to fixed and back', async () => {
+      const first = await scanUsers(LEAK);
+      const [finding] = await getFindings();
+      expect(finding).toMatchObject({
+        method: 'GET',
+        path: '/users',
+        rule: 'PASSWORD_EXPOSED',
+        status: 'OPEN',
+        firstSeenAt: finding.lastSeenAt,
+      });
+      const findingId = finding.id;
+      expect(first).toEqual({
+        score: 85,
+        changes: [{ findingId, change: 'NEW' }],
+      });
+
+      // Seen again, and worse: the same finding with new evidence.
+      const again = await scanUsers(`[${LEAK}, ${LEAK}]`);
+      expect(again).toEqual({ score: 85, changes: [] });
+      const [seenAgain] = await getFindings();
+      expect(seenAgain).toMatchObject({
+        id: findingId,
+        evidence: '2 found, for example *** in [].password',
+        firstSeenAt: finding.firstSeenAt,
+      });
+      expect(seenAgain.lastSeenAt.getTime()).toBeGreaterThan(
+        finding.lastSeenAt.getTime(),
+      );
+
+      // Not fixed, because we couldn't see the data.
+      expect(await scanUsers('{}', 503)).toEqual({ score: 85, changes: [] });
+
+      expect(await scanUsers('{}')).toEqual({
+        score: 100,
+        changes: [{ findingId, change: 'FIXED' }],
+      });
+      expect(await scanUsers('{}')).toEqual({ score: 100, changes: [] });
+      expect(await scanUsers(LEAK)).toEqual({
+        score: 85,
+        changes: [{ findingId, change: 'REOPENED' }],
+      });
+      expect(await getFindings()).toMatchObject([
+        { id: findingId, status: 'OPEN', firstSeenAt: finding.firstSeenAt },
+      ]);
+    });
+
+    it('keeps an accepted risk, but fixes an acknowledged one', async () => {
+      await scanUsers(LEAK);
+      const setStatus = (status: FindingStatus) =>
+        prisma.finding.updateMany({
+          where: { apiId },
+          data: { status, statusReason: 'My reason' },
+        });
+
+      await setStatus('ACCEPTED_RISK');
+      expect(await scanUsers('{}')).toEqual({ score: 100, changes: [] });
+      expect(await scanUsers(LEAK)).toEqual({ score: 100, changes: [] });
+      expect(await getFindings()).toMatchObject([
+        { status: 'ACCEPTED_RISK', statusReason: 'My reason' },
+      ]);
+
+      await setStatus('ACKNOWLEDGED');
+      expect((await scanUsers(LEAK)).score).toBe(85);
+      expect(await getFindings()).toMatchObject([{ status: 'ACKNOWLEDGED' }]);
+      expect((await scanUsers('{}')).changes).toMatchObject([
+        { change: 'FIXED' },
+      ]);
+      expect(await getFindings()).toMatchObject([
+        { status: 'FIXED', statusReason: null },
+      ]);
+    });
+
+    it('never overwrites what a user decides at the same time', async () => {
+      await scanUsers(LEAK);
+      const endpoint = {
+        scanId,
+        apiId,
+        method: 'GET',
+        path: '/users',
+      } as const;
+      const results = { found: [], notThere: ['PASSWORD_EXPOSED'] };
+
+      // One pair can pass by luck, so race 20 pairs.
+      for (let i = 0; i < 20; i++) {
+        await prisma.scanChange.deleteMany({ where: { scanId } });
+        await prisma.finding.updateMany({
+          where: { apiId },
+          data: { status: 'OPEN' },
+        });
+        const [{ count }] = await Promise.all([
+          prisma.finding.updateMany({
+            where: { apiId, status: { not: 'FIXED' } },
+            data: { status: 'ACCEPTED_RISK' },
+          }),
+          prisma.$transaction((tx) => trackFindings(tx, endpoint, results)),
+        ]);
+
+        expect(await getFindings()).toMatchObject([
+          { status: count === 1 ? 'ACCEPTED_RISK' : 'FIXED' },
+        ]);
+      }
+    });
+
+    it('keeps findings of an endpoint that left the file', async () => {
+      await scanUsers(LEAK);
+      await prisma.apiEndpoint.deleteMany({ where: { apiId } });
+
+      expect(await scanUsers('{}')).toEqual({ score: 85, changes: [] });
+    });
+  });
+
   it('sends no extra requests when the first gets no answer', async () => {
     await addEndpoints(['GET', '/orders', true]);
     await saveKey();
@@ -337,6 +474,7 @@ describe('Scan runner (e2e)', () => {
       status: 'FAILED',
       problem: 'INVALID_CERTIFICATE',
       finishedAt: expect.any(Date),
+      score: null,
       results: [],
     });
   });

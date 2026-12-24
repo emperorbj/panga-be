@@ -2,7 +2,13 @@ import type { ScanProblem } from '../generated/prisma/client.js';
 import type { PrivateData } from './private-data.js';
 
 /** From most to least serious. */
-export const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'INFO'] as const;
+export const SEVERITIES = [
+  'CRITICAL',
+  'HIGH',
+  'MEDIUM',
+  'LOW',
+  'INFO',
+] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
 export interface Answer {
@@ -22,6 +28,12 @@ export interface Exchange {
   withWrongKey?: Answer;
 }
 
+/**
+ * What we saw, with private data hidden, or why there is nothing to report.
+ * NOT_CHECKED means we can't be sure, for example because of a timeout.
+ */
+type Outcome = { evidence: string } | 'NOT_THERE' | 'NOT_CHECKED';
+
 interface Rule {
   id: string;
   severity: Severity;
@@ -29,8 +41,7 @@ interface Rule {
   advice: string;
   /** The matching entry in the OWASP API Security Top 10. */
   owasp: string;
-  /** Returns what we saw, with private data hidden, or null if all is well. */
-  check(exchange: Exchange): string | null;
+  check(exchange: Exchange): Outcome;
 }
 
 const BROKEN_LOGIN = 'API2:2023 Broken Authentication';
@@ -42,23 +53,69 @@ const isSuccess = (answer?: Answer) =>
   answer.statusCode >= 200 &&
   answer.statusCode < 300;
 
+/** Says no, or at least doesn't give what the real key gives. */
+function isRefused(answer: Answer | undefined, normal: Answer): boolean {
+  const status = answer?.statusCode;
+  if (status === undefined || status === 429) {
+    return false; // no answer, or only "too many requests"
+  }
+  return (
+    status === 401 ||
+    status === 403 ||
+    (isSuccess(normal) && status >= 300 && status < 500)
+  );
+}
+
+/** For the login checks. An endpoint that is meant to be open passes them. */
+const ifProtected =
+  (check: Rule['check']): Rule['check'] =>
+  (exchange) =>
+    exchange.requiresAuth ? check(exchange) : 'NOT_THERE';
+
 function findData(
   kind: keyof PrivateData,
   answers: (Answer | undefined)[],
-): string | null {
+): { evidence: string } | null {
   const match = answers
     .map((answer) => answer?.privateData?.[kind])
     .find(Boolean);
-  return match ? `${match.count} found, for example ${match.example}` : null;
+  return match
+    ? { evidence: `${match.count} found, for example ${match.example}` }
+    : null;
 }
 
+/**
+ * Looks in every answer. It's only gone if we could read all of them, and the
+ * endpoint worked. For stack traces, a 500 without one is good enough.
+ */
 const findAnywhere =
-  (kind: keyof PrivateData) =>
-  ({ normal, withoutKey, withWrongKey }: Exchange) =>
-    findData(kind, [normal, withoutKey, withWrongKey]);
+  (kind: keyof PrivateData, goodError?: 500): Rule['check'] =>
+  ({ requiresAuth, normal, withoutKey, withWrongKey }) => {
+    const answers = requiresAuth
+      ? [normal, withoutKey, withWrongKey]
+      : [normal];
+    const canRead = (answer?: Answer) =>
+      answer?.privateData !== undefined &&
+      answer.statusCode !== undefined &&
+      answer.statusCode !== 429 &&
+      (answer.statusCode < 500 || answer.statusCode === goodError);
+    const works = isSuccess(normal) || normal.statusCode === goodError;
 
-const findPublicPersonalData = ({ withoutKey }: Exchange) =>
-  isSuccess(withoutKey) ? findData('personal', [withoutKey]) : null;
+    return (
+      findData(kind, answers) ??
+      (works && answers.every(canRead) ? 'NOT_THERE' : 'NOT_CHECKED')
+    );
+  };
+
+const findPublicPersonalData = ({ normal, withoutKey }: Exchange): Outcome => {
+  if (isRefused(withoutKey, normal)) {
+    return 'NOT_THERE';
+  }
+  if (!isSuccess(withoutKey) || !withoutKey?.privateData) {
+    return 'NOT_CHECKED';
+  }
+  return findData('personal', [withoutKey]) ?? 'NOT_THERE';
+};
 
 /** To add a check, add it to this list. Never reuse or rename an id. */
 export const RULES: Rule[] = [
@@ -69,10 +126,12 @@ export const RULES: Rule[] = [
     advice:
       'Check the key or token before returning any data. If this endpoint is meant to be public, correct the OpenAPI file.',
     owasp: BROKEN_LOGIN,
-    check: ({ requiresAuth, withoutKey }) =>
-      requiresAuth && isSuccess(withoutKey)
-        ? `Returned ${withoutKey?.statusCode} without a key`
-        : null,
+    check: ifProtected(({ normal, withoutKey }) => {
+      if (isSuccess(withoutKey)) {
+        return { evidence: `Returned ${withoutKey?.statusCode} without a key` };
+      }
+      return isRefused(withoutKey, normal) ? 'NOT_THERE' : 'NOT_CHECKED';
+    }),
   },
   {
     id: 'ANY_KEY_ACCEPTED',
@@ -81,10 +140,17 @@ export const RULES: Rule[] = [
     advice:
       'Check that the key or token is a real one, not only that there is one.',
     owasp: BROKEN_LOGIN,
-    check: ({ withoutKey, withWrongKey }) =>
-      isSuccess(withWrongKey) && !isSuccess(withoutKey)
-        ? `Returned ${withWrongKey?.statusCode} with a made-up key`
-        : null,
+    check: ifProtected(({ normal, withoutKey, withWrongKey }) => {
+      if (isSuccess(withoutKey)) {
+        return 'NOT_CHECKED'; // it never looks at the key
+      }
+      if (isSuccess(withWrongKey)) {
+        return {
+          evidence: `Returned ${withWrongKey?.statusCode} with a made-up key`,
+        };
+      }
+      return isRefused(withWrongKey, normal) ? 'NOT_THERE' : 'NOT_CHECKED';
+    }),
   },
   {
     id: 'AUTH_CRASH',
@@ -92,18 +158,23 @@ export const RULES: Rule[] = [
     title: 'Crashes instead of refusing',
     advice: 'Answer 401 when the key or token is missing or wrong.',
     owasp: BROKEN_LOGIN,
-    check: ({ normal, withoutKey, withWrongKey }) => {
+    check: ifProtected(({ normal, withoutKey, withWrongKey }) => {
       // An endpoint that always crashes doesn't have a login problem.
       if (normal.statusCode === undefined || normal.statusCode >= 500) {
-        return null;
+        return 'NOT_CHECKED';
       }
       if (withoutKey?.statusCode === 500) {
-        return 'Returned 500 without a key';
+        return { evidence: 'Returned 500 without a key' };
       }
-      return withWrongKey?.statusCode === 500
-        ? 'Returned 500 with a made-up key'
-        : null;
-    },
+      if (withWrongKey?.statusCode === 500) {
+        return { evidence: 'Returned 500 with a made-up key' };
+      }
+      const isFine = (answer?: Answer) =>
+        isSuccess(answer) || isRefused(answer, normal);
+      return isFine(withoutKey) && isFine(withWrongKey)
+        ? 'NOT_THERE'
+        : 'NOT_CHECKED';
+    }),
   },
   {
     id: 'SECRET_EXPOSED',
@@ -139,7 +210,7 @@ export const RULES: Rule[] = [
     advice:
       'Return a short error message and keep the details in your own logs.',
     owasp: MISCONFIGURED,
-    check: findAnywhere('stackTrace'),
+    check: findAnywhere('stackTrace', 500),
   },
   {
     id: 'PERSONAL_DATA_PUBLIC',
@@ -156,19 +227,37 @@ export const RULES: Rule[] = [
     title: 'Personal data in the response',
     advice: 'Check that the client really needs these emails or phone numbers.',
     owasp: EXPOSED_DATA,
-    check: (exchange) =>
-      isSuccess(exchange.normal) && !findPublicPersonalData(exchange)
-        ? findData('personal', [exchange.normal])
-        : null,
+    check: (exchange) => {
+      const { normal } = exchange;
+      const isPublic = typeof findPublicPersonalData(exchange) === 'object';
+      // If anyone can read it, PERSONAL_DATA_PUBLIC reports it.
+      if (isPublic || !isSuccess(normal) || !normal.privateData) {
+        return 'NOT_CHECKED';
+      }
+      return findData('personal', [normal]) ?? 'NOT_THERE';
+    },
   },
 ];
 
+export interface RuleResults {
+  found: { rule: string; evidence: string }[];
+  /** The rules that are sure there is no problem. */
+  notThere: string[];
+}
+
 /** Runs every rule on one endpoint's answers. */
-export function runRules(
-  exchange: Exchange,
-): { rule: string; evidence: string }[] {
-  return RULES.flatMap((rule) => {
-    const evidence = rule.check(exchange);
-    return evidence ? [{ rule: rule.id, evidence }] : [];
-  });
+export function runRules(exchange: Exchange): RuleResults {
+  const results: RuleResults = { found: [], notThere: [] };
+  if (exchange.normal.statusCode === undefined) {
+    return results; // it didn't answer, so we know nothing
+  }
+  for (const rule of RULES) {
+    const outcome = rule.check(exchange);
+    if (typeof outcome === 'object') {
+      results.found.push({ rule: rule.id, evidence: outcome.evidence });
+    } else if (outcome === 'NOT_THERE') {
+      results.notThere.push(rule.id);
+    }
+  }
+  return results;
 }

@@ -1,0 +1,35 @@
+import type { Prisma } from '../generated/prisma/client.js';
+import { RULES, type Severity } from './rules.js';
+
+const POINTS: Record<Severity, number> = {
+  CRITICAL: 25,
+  HIGH: 15,
+  MEDIUM: 5,
+  LOW: 2,
+  INFO: 0,
+};
+
+const POINTS_BY_RULE = new Map(
+  RULES.map(({ id, severity }) => [id, POINTS[severity]]),
+);
+
+/** From 100 (no problems) down to 0. Takes the rule of each finding. */
+export function calculateScore(rules: string[]): number {
+  const lost = rules.reduce(
+    (total, rule) => total + (POINTS_BY_RULE.get(rule) ?? 0),
+    0,
+  );
+  return Math.max(0, 100 - lost);
+}
+
+/** The score right now. Fixed findings and accepted risks don't count. */
+export async function getScore(
+  prisma: Prisma.TransactionClient,
+  apiId: string,
+): Promise<number> {
+  const findings = await prisma.finding.findMany({
+    where: { apiId, status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
+    select: { rule: true },
+  });
+  return calculateScore(findings.map(({ rule }) => rule));
+}

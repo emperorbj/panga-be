@@ -14,6 +14,8 @@ import type {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { findPrivateData } from './private-data.js';
 import { runRules, type Answer, type Exchange } from './rules.js';
+import { getScore } from './score.js';
+import { trackFindings } from './track-findings.js';
 
 const MAX_ENDPOINTS = 200;
 const PAUSE_MS = 500; // at most 2 requests per second
@@ -153,26 +155,48 @@ export class ScanRunner {
       const exchange = await ask(url, requiresAuth, keys);
 
       const { statusCode, latencyMs, problem } = exchange.normal;
-      await this.prisma.$transaction([
-        this.prisma.scanResult.create({
+      const results = runRules(exchange);
+      await this.prisma.$transaction(async (tx) => {
+        await tx.scanResult.create({
           data: { scanId, method, path, statusCode, latencyMs, problem },
-        }),
-        this.prisma.scanFinding.createMany({
-          data: runRules(exchange).map((finding) => ({
+        });
+        await tx.scanFinding.createMany({
+          data: results.found.map((finding) => ({
             scanId,
             method,
             path,
             ...finding,
           })),
-        }),
-      ]);
+        });
+        await trackFindings(
+          tx,
+          { scanId, apiId: api.id, method, path },
+          results,
+        );
+      });
 
       failuresInARow = isDown(exchange.normal) ? failuresInARow + 1 : 0;
       if (failuresInARow === MAX_FAILURES_IN_A_ROW) {
         return this.finish(scanId, problem);
       }
     }
+    await this.saveScore(scanId, api.id);
     await this.finish(scanId);
+  }
+
+  private async saveScore(scanId: string, apiId: string): Promise<void> {
+    await this.prisma.scan.update({
+      where: { id: scanId },
+      data: {
+        score: await getScore(this.prisma, apiId),
+        checkedEndpoints: await this.prisma.scanResult.count({
+          where: { scanId, statusCode: { not: null } },
+        }),
+        totalEndpoints: await this.prisma.scanResult.count({
+          where: { scanId },
+        }),
+      },
+    });
   }
 
   /** Saves the endpoints we won't call, and returns the ones we will. */

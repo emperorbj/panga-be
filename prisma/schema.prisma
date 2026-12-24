@@ -40,6 +40,7 @@ enum AuditAction {
   OPENAPI_IMPORTED
   PATH_VALUES_SAVED
   SCAN_STARTED
+  FINDING_STATUS_CHANGED
 }
 
 enum HttpMethod {
@@ -169,6 +170,7 @@ model Api {
   workspace           Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   endpoints           ApiEndpoint[]
   scans               Scan[]
+  findings            Finding[]
 
   @@unique([workspaceId, baseUrl])
   @@map("apis")
@@ -249,9 +251,14 @@ model Scan {
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   startedAt            DateTime?     @map("started_at") @db.Timestamptz(3)
   finishedAt           DateTime?     @map("finished_at") @db.Timestamptz(3)
+  // Only for completed scans
+  score                Int?
+  checkedEndpoints     Int?          @map("checked_endpoints")
+  totalEndpoints       Int?          @map("total_endpoints")
   api                  Api           @relation(fields: [apiId], references: [id], onDelete: Cascade)
   results              ScanResult[]
   findings             ScanFinding[]
+  changes              ScanChange[]
 
   @@index([apiId])
   @@map("scans")
@@ -283,4 +290,52 @@ model ScanFinding {
 
   @@id([scanId, method, path, rule])
   @@map("scan_findings")
+}
+
+enum FindingStatus {
+  OPEN
+  ACKNOWLEDGED
+  ACCEPTED_RISK
+  // Only a scan can set this
+  FIXED
+}
+
+// One problem, however many scans have seen it
+model Finding {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  apiId        String        @map("api_id") @db.Uuid
+  method       HttpMethod
+  path         String
+  // The id of a rule in rules.ts
+  rule         String
+  // From the latest scan that saw it. Private data is always hidden.
+  evidence     String
+  status       FindingStatus @default(OPEN)
+  statusReason String?       @map("status_reason")
+  firstSeenAt  DateTime      @map("first_seen_at") @db.Timestamptz(3)
+  lastSeenAt   DateTime      @map("last_seen_at") @db.Timestamptz(3)
+  api          Api           @relation(fields: [apiId], references: [id], onDelete: Cascade)
+  changes      ScanChange[]
+
+  @@unique([apiId, method, path, rule])
+  @@map("findings")
+}
+
+enum FindingChange {
+  NEW
+  FIXED
+  REOPENED
+}
+
+// What a scan changed in the list of findings
+model ScanChange {
+  scanId    String        @map("scan_id") @db.Uuid
+  findingId String        @map("finding_id") @db.Uuid
+  change    FindingChange
+  scan      Scan          @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  finding   Finding       @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@id([scanId, findingId])
+  @@index([findingId])
+  @@map("scan_changes")
 }

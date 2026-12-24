@@ -1,5 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, PickType } from '@nestjs/swagger';
 import {
+  FindingChange,
   HttpMethod,
   ScanProblem,
   ScanStatus,
@@ -32,6 +33,25 @@ export class ScanDto {
 
   @ApiProperty({ type: Date, nullable: true })
   finishedAt: Date | null;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 60,
+    description: 'The security score after this scan, or null if not completed',
+  })
+  score: number | null;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 12,
+    description: 'How many endpoints answered, or null if not completed',
+  })
+  checkedEndpoints: number | null;
+
+  @ApiProperty({ type: Number, nullable: true, example: 14 })
+  totalEndpoints: number | null;
 }
 
 export class ScanResultDto {
@@ -90,10 +110,30 @@ export class FindingDto {
   owasp: string;
 }
 
+export class ScanChangeDto extends PickType(FindingDto, [
+  'rule',
+  'severity',
+  'title',
+  'method',
+  'path',
+]) {
+  @ApiProperty({ enum: FindingChange, enumName: 'FindingChange' })
+  change: FindingChange;
+
+  @ApiProperty({ format: 'uuid' })
+  findingId: string;
+}
+
 export class ScanDetailsDto extends ScanDto {
   @ApiProperty({
+    type: [ScanChangeDto],
+    description: 'What is new, fixed or back since the scan before',
+  })
+  changes: ScanChangeDto[];
+
+  @ApiProperty({
     type: [FindingDto],
-    description: 'What is wrong, most serious first',
+    description: 'Everything this scan saw, most serious first',
   })
   findings: FindingDto[];
 

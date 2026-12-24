@@ -77,7 +77,7 @@ export class ScansController {
   @Get(':scanId')
   @RequireWorkspaceRole('VIEWER')
   @ApiOperation({
-    summary: 'Show one scan with its findings and results',
+    summary: 'Show one scan with its changes, findings and results',
     description: 'While the scan is running, shows the results so far.',
   })
   @ApiOkResponse({ type: ScanDetailsDto })

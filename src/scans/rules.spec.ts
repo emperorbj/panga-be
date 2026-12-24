@@ -1,3 +1,4 @@
+import { findPrivateData } from './private-data.js';
 import { RULES, runRules, type Answer, type Exchange } from './rules.js';
 
 const status = (statusCode: number): Answer => ({ statusCode });
@@ -16,7 +17,7 @@ const open = (answer: Answer): Exchange => ({
 });
 
 const idsOf = (exchange: Exchange) =>
-  runRules(exchange).map(({ rule }) => rule);
+  runRules(exchange).found.map(({ rule }) => rule);
 
 describe('scan rules', () => {
   it('has a different id for every rule', () => {
@@ -81,7 +82,7 @@ describe('scan rules', () => {
   it('rates personal data by who can read it', () => {
     const withData = { statusCode: 200, privateData: personal };
 
-    expect(runRules(open(withData))).toEqual([
+    expect(runRules(open(withData)).found).toEqual([
       {
         rule: 'PERSONAL_DATA_PUBLIC',
         evidence: '2 found, for example a***@shop.com in email',
@@ -114,5 +115,88 @@ describe('scan rules', () => {
     expect(idsOf(protectedWith(status(200), status(401), leak))).toEqual([
       rule,
     ]);
+  });
+
+  describe('is only sure that a problem is gone when it could check', () => {
+    const LOGIN = ['AUTH_NOT_ENFORCED', 'ANY_KEY_ACCEPTED', 'AUTH_CRASH'];
+    const TRACE = 'STACK_TRACE_EXPOSED';
+    const PUBLIC = 'PERSONAL_DATA_PUBLIC';
+    const ALL = RULES.map(({ id }) => id);
+    const without = (...ids: string[]) => ALL.filter((id) => !ids.includes(id));
+    /** An answer we could read, with nothing private in it. */
+    const read = (statusCode: number): Answer => ({
+      statusCode,
+      privateData: {},
+    });
+    const tooLarge: Answer = { statusCode: 200, problem: 'TOO_LARGE' };
+    const timeout: Answer = { problem: 'TIMEOUT' };
+
+    it.each<[string, Exchange, string[]]>([
+      ['all is well', protectedWith(read(200), read(401), read(403)), ALL],
+      ['an open endpoint works', open(read(200)), ALL],
+      ['nothing answered', { requiresAuth: true, normal: timeout }, []],
+      ['an open endpoint timed out', open(timeout), []],
+      [
+        'the saved key stopped working',
+        protectedWith(read(401), read(401), read(401)),
+        [...LOGIN, PUBLIC],
+      ],
+      [
+        'there is no saved key',
+        protectedWith(read(401), read(401)),
+        ['AUTH_NOT_ENFORCED', PUBLIC],
+      ],
+      [
+        'the extra requests timed out',
+        protectedWith(read(200), timeout, timeout),
+        ['PERSONAL_DATA'],
+      ],
+      [
+        'it was asked too often',
+        protectedWith(read(200), read(429), read(429)),
+        ['PERSONAL_DATA'],
+      ],
+      [
+        'the answer is too large',
+        protectedWith(tooLarge, read(401), read(401)),
+        [...LOGIN, PUBLIC],
+      ],
+      [
+        'it hides protected pages with a 404',
+        protectedWith(read(200), read(404), read(404)),
+        ALL,
+      ],
+      [
+        'it no longer exists',
+        protectedWith(read(404), read(404), read(404)),
+        [],
+      ],
+      // It may only have lost its database, but it did hide the details.
+      ['it fails without details', open(read(500)), [...LOGIN, TRACE]],
+      ['the server is overloaded', open(read(503)), LOGIN],
+      [
+        'it stopped checking keys',
+        protectedWith(read(200), read(200), read(200)),
+        without('AUTH_NOT_ENFORCED', 'ANY_KEY_ACCEPTED'),
+      ],
+    ])('when %s', (_label, exchange, expected) => {
+      expect(runRules(exchange).notThere.sort()).toEqual([...expected].sort());
+    });
+
+    it('never says a problem is both found and gone', () => {
+      const leak: Answer = {
+        statusCode: 200,
+        privateData: findPrivateData('{ "email": "a@b.co", "password": "x" }'),
+      };
+      for (const exchange of [
+        open(leak),
+        protectedWith(leak, read(401), read(401)),
+        protectedWith(leak, leak, leak),
+      ]) {
+        const { found, notThere } = runRules(exchange);
+        expect(found.filter(({ rule }) => notThere.includes(rule))).toEqual([]);
+        expect(found.length).toBeGreaterThan(1);
+      }
+    });
   });
 });

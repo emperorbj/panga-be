@@ -10,27 +10,13 @@ import {
 import type { Queue } from 'bullmq';
 import { isHostVerified } from '../apis/is-host-verified.js';
 import { AuditService } from '../audit/audit.service.js';
-import type { ScanFinding } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { FindingDto } from './dto/scan.dto.js';
-import { RULES, SEVERITIES } from './rules.js';
+import { bySeverity, describeFinding } from './describe-finding.js';
+import type { ScanDetailsDto } from './dto/scan.dto.js';
 import { SCAN_QUEUE, type ScanJob } from './scan-queue.js';
 
 const FIVE_SECONDS = 5000;
 const HISTORY_LENGTH = 50;
-
-const RULES_BY_ID = new Map(RULES.map((rule) => [rule.id, rule]));
-
-/** Adds the rule's own texts to a saved finding. */
-function toFindingDto({ rule: id, ...finding }: ScanFinding): FindingDto[] {
-  const rule = RULES_BY_ID.get(id);
-  if (!rule) {
-    return []; // we no longer have this rule
-  }
-  const { severity, title, advice, owasp } = rule;
-  const { method, path, evidence } = finding;
-  return [{ rule: id, severity, title, method, path, evidence, advice, owasp }];
-}
 
 @Injectable()
 export class ScansService {
@@ -90,7 +76,11 @@ export class ScansService {
   }
 
   /** Returns one scan with its findings and the result for every endpoint. */
-  async get(workspaceId: string, apiId: string, scanId: string) {
+  async get(
+    workspaceId: string,
+    apiId: string,
+    scanId: string,
+  ): Promise<ScanDetailsDto> {
     const scan = await this.prisma.scan.findUnique({
       where: { id: scanId, apiId, api: { workspaceId } },
       omit: { apiId: true },
@@ -100,18 +90,31 @@ export class ScansService {
           orderBy: [{ path: 'asc' }, { method: 'asc' }],
         },
         findings: { orderBy: [{ path: 'asc' }, { method: 'asc' }] },
+        changes: { include: { finding: true } },
       },
     });
     if (!scan) {
       throw new NotFoundException('Scan not found');
     }
-    const findings = scan.findings
-      .flatMap(toFindingDto)
-      .sort(
-        (a, b) =>
-          SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity),
-      );
-    return { ...scan, findings };
+    return {
+      ...scan,
+      findings: scan.findings.flatMap(describeFinding).sort(bySeverity),
+      changes: scan.changes
+        .flatMap(({ change, finding }) =>
+          describeFinding(finding).map(
+            ({ rule, severity, title, method, path }) => ({
+              change,
+              findingId: finding.id,
+              rule,
+              severity,
+              title,
+              method,
+              path,
+            }),
+          ),
+        )
+        .sort((a, b) => bySeverity(a, b) || a.path.localeCompare(b.path)),
+    };
   }
 
   private findOrCreate(workspaceId: string, apiId: string) {

@@ -139,6 +139,9 @@ describe('Scans (e2e)', () => {
       createdAt: expect.any(String),
       startedAt: null,
       finishedAt: null,
+      score: null,
+      checkedEndpoints: null,
+      totalEndpoints: null,
     });
     expect(
       await prisma.auditLog.findMany({
@@ -267,11 +270,14 @@ describe('Scans (e2e)', () => {
       createdAt: '2026-01-01T00:50:00.000Z',
       startedAt: null,
       finishedAt: null,
+      score: null,
+      checkedEndpoints: null,
+      totalEndpoints: null,
     });
     expect(body[49].createdAt).toBe('2026-01-01T00:01:00.000Z');
   });
 
-  it('shows one scan with its findings and results', async () => {
+  it('shows one scan with its changes, findings and results', async () => {
     const orders = {
       method: 'GET',
       path: '/orders',
@@ -287,10 +293,32 @@ describe('Scans (e2e)', () => {
       problem: 'NOT_GET',
     } as const;
     const at = (path: string) => ({ method: 'GET', path }) as const;
+    const addFinding = (path: string, rule: string) =>
+      prisma.finding.create({
+        data: {
+          ...at(path),
+          apiId,
+          rule,
+          evidence: 'What we saw',
+          firstSeenAt: new Date(),
+          lastSeenAt: new Date(),
+        },
+      });
+    const fixed = await addFinding('/a', 'AUTH_CRASH');
+    const added = await addFinding('/b', 'AUTH_NOT_ENFORCED');
     const { id } = await prisma.scan.create({
       data: {
         apiId,
         status: 'COMPLETED',
+        score: 75,
+        checkedEndpoints: 1,
+        totalEndpoints: 2,
+        changes: {
+          create: [
+            { findingId: fixed.id, change: 'FIXED' },
+            { findingId: added.id, change: 'NEW' },
+          ],
+        },
         certificateExpiresAt: new Date('2027-04-14T00:00:00Z'),
         results: { create: [create, orders] },
         findings: {
@@ -317,6 +345,21 @@ describe('Scans (e2e)', () => {
       createdAt: expect.any(String),
       startedAt: null,
       finishedAt: null,
+      score: 75,
+      checkedEndpoints: 1,
+      totalEndpoints: 2,
+      changes: [
+        {
+          change: 'NEW',
+          findingId: added.id,
+          rule: 'AUTH_NOT_ENFORCED',
+          severity: 'CRITICAL',
+          title: 'Answers without a login',
+          method: 'GET',
+          path: '/b',
+        },
+        expect.objectContaining({ change: 'FIXED', path: '/a' }),
+      ],
       findings: [
         {
           rule: 'AUTH_NOT_ENFORCED',

@@ -1,5 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { FindingsController } from './findings.controller.js';
+import { FindingsService } from './findings.service.js';
 import { SCAN_QUEUE } from './scan-queue.js';
 import { ScansController } from './scans.controller.js';
 import { ScansService } from './scans.service.js';
@@ -17,7 +19,7 @@ import { ScansService } from './scans.service.js';
       },
     }),
   ],
-  controllers: [ScansController],
-  providers: [ScansService],
+  controllers: [ScansController, FindingsController],
+  providers: [ScansService, FindingsService],
 })
 export class ScansModule {}

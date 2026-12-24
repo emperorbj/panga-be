@@ -40,7 +40,7 @@ const invalidInput = {
   },
 };
 
-const invalidId = {
+export const invalidId = {
   description: 'apiId is not a UUID',
   example: {
     message: 'Validation failed (uuid is expected)',
@@ -49,7 +49,7 @@ const invalidId = {
   },
 };
 
-const apiNotFound = {
+export const apiNotFound = {
   description: 'No such workspace or API, or you are not a member',
   example: { message: 'API not found', error: 'Not Found', statusCode: 404 },
 };

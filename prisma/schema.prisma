@@ -37,6 +37,18 @@ enum AuditAction {
   CREDENTIAL_SAVED
   CREDENTIAL_REMOVED
   HOST_VERIFIED
+  OPENAPI_IMPORTED
+}
+
+enum HttpMethod {
+  GET
+  PUT
+  POST
+  DELETE
+  OPTIONS
+  HEAD
+  PATCH
+  TRACE
 }
 
 model User {
@@ -153,6 +165,7 @@ model Api {
   credentialEncrypted String?         @map("credential_encrypted")
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   workspace           Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  endpoints           ApiEndpoint[]
 
   @@unique([workspaceId, baseUrl])
   @@map("apis")
@@ -183,4 +196,16 @@ model HostVerification {
 
   @@id([workspaceId, host])
   @@map("host_verifications")
+}
+
+model ApiEndpoint {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  apiId        String     @map("api_id") @db.Uuid
+  method       HttpMethod
+  path         String
+  requiresAuth Boolean    @map("requires_auth")
+  api          Api        @relation(fields: [apiId], references: [id], onDelete: Cascade)
+
+  @@unique([apiId, method, path])
+  @@map("api_endpoints")
 }

@@ -1,0 +1,101 @@
+import {
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  ParseFilePipe,
+  ParseUUIDPipe,
+  Post,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiConsumes,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiPayloadTooLargeResponse,
+} from '@nestjs/swagger';
+import { minutes, Throttle } from '@nestjs/throttler';
+import { ApiProtected } from '../common/api-protected.decorator.js';
+import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
+import { apiNotFound, invalidId } from './apis.controller.js';
+import { EndpointDto } from './dto/endpoint.dto.js';
+import { EndpointsService } from './endpoints.service.js';
+
+const FIVE_MEGABYTES = 5 * 1024 * 1024;
+
+@ApiProtected()
+@Controller('workspaces/:workspaceId/apis/:apiId')
+export class EndpointsController {
+  constructor(private readonly endpointsService: EndpointsService) {}
+
+  @Post('openapi')
+  @HttpCode(200)
+  // Reading a large file keeps the app busy.
+  @Throttle({ default: { limit: 20, ttl: minutes(1) } })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: FIVE_MEGABYTES, files: 1, fields: 0 },
+    }),
+  )
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({
+    summary: 'Upload an OpenAPI file (members and owners)',
+    description:
+      "OpenAPI 3 or Swagger 2, as JSON or YAML, up to 5 MB and 1000 endpoints. Replaces the API's current endpoints.",
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOkResponse({ type: [EndpointDto] })
+  @ApiBadRequestResponse({
+    description: 'No file, or a file we cannot read',
+    example: {
+      message: 'This is not an OpenAPI 3 or Swagger 2 file',
+      error: 'Bad Request',
+      statusCode: 400,
+    },
+  })
+  @ApiPayloadTooLargeResponse({
+    description: 'The file is larger than 5 MB',
+    example: {
+      message: 'File too large',
+      error: 'Payload Too Large',
+      statusCode: 413,
+    },
+  })
+  importFile(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+    @UploadedFile(new ParseFilePipe()) file: { buffer: Buffer },
+  ): Promise<EndpointDto[]> {
+    return this.endpointsService.importFile(
+      workspaceId,
+      apiId,
+      file.buffer.toString('utf8'),
+    );
+  }
+
+  @Get('endpoints')
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('VIEWER')
+  @ApiOperation({ summary: "List an API's endpoints" })
+  @ApiOkResponse({ type: [EndpointDto] })
+  @ApiBadRequestResponse(invalidId)
+  list(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+  ): Promise<EndpointDto[]> {
+    return this.endpointsService.list(workspaceId, apiId);
+  }
+}

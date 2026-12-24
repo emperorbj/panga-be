@@ -28,10 +28,11 @@ model User {
 }
 
 model Workspace {
-  id          String       @id @default(uuid(7)) @db.Uuid
+  id          String                @id @default(uuid(7)) @db.Uuid
   name        String
-  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   memberships Membership[]
+  invitations WorkspaceInvitation[]
 
   @@map("workspaces")
 }
@@ -96,4 +97,17 @@ model MfaFailure {
   @@index([userId, failedAt])
   @@index([failedAt])
   @@map("mfa_failures")
+}
+
+model WorkspaceInvitation {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  role        Role
+  tokenHash   String    @unique @map("token_hash")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("workspace_invitations")
 }

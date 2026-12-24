@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Injectable } from '@nestjs/common';
 import { CredentialCipher } from '../apis/credential-cipher.js';
 import { isHostVerified } from '../apis/is-host-verified.js';
+import { fillPath } from '../apis/path-values.js';
 import { safeGet, SafeGetError } from '../common/safe-get.js';
 import type {
   Api,
@@ -10,32 +12,33 @@ import type {
   ScanResult,
 } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { findPrivateData } from './private-data.js';
+import { runRules, type Answer, type Exchange } from './rules.js';
 
 const MAX_ENDPOINTS = 200;
 const PAUSE_MS = 500; // at most 2 requests per second
 const WAKE_UP_TIMEOUT_MS = 60_000;
 const MAX_FAILURES_IN_A_ROW = 5;
 
-interface Answer {
-  statusCode?: number;
-  latencyMs?: number;
-  certificateExpiresAt?: Date;
-  problem?: ScanProblem;
-}
-
 async function call(
   url: string,
   options: Parameters<typeof safeGet>[1],
 ): Promise<Answer> {
   try {
-    const { status, latencyMs, certificateExpiresAt } = await safeGet(
+    const { status, body, latencyMs, certificateExpiresAt } = await safeGet(
       url,
       options,
     );
-    return { statusCode: status, latencyMs, certificateExpiresAt };
+    return {
+      statusCode: status,
+      latencyMs,
+      certificateExpiresAt,
+      // The body itself goes no further than this.
+      privateData: findPrivateData(body),
+    };
   } catch (error) {
     if (error instanceof SafeGetError) {
-      return { problem: error.reason };
+      return { problem: error.reason, statusCode: error.status };
     }
     throw error;
   }
@@ -54,11 +57,45 @@ async function callSlowly(
 const isDown = ({ problem }: Answer) =>
   problem !== undefined && problem !== 'TOO_LARGE';
 
-function findSkipReason({ method, path }: ApiEndpoint): ScanProblem | null {
-  if (method !== 'GET') {
+const toRealPath = ({ path, pathValues }: ApiEndpoint) =>
+  fillPath(path, (pathValues ?? {}) as Record<string, string>);
+
+function findSkipReason(endpoint: ApiEndpoint): ScanProblem | null {
+  if (endpoint.method !== 'GET') {
     return 'NOT_GET';
   }
-  return path.includes('{') ? 'NEEDS_PATH_VALUE' : null;
+  return toRealPath(endpoint).includes('{') ? 'NEEDS_PATH_VALUE' : null;
+}
+
+interface KeyHeaders {
+  real: Record<string, string>;
+  madeUp: Record<string, string>;
+}
+
+/**
+ * Asks an endpoint for data. If it needs a login, also asks without a key and
+ * with a made-up one, which it should refuse.
+ */
+async function ask(
+  url: string,
+  requiresAuth: boolean,
+  keys: KeyHeaders | null,
+): Promise<Exchange> {
+  if (!requiresAuth || !keys) {
+    const answer = await callSlowly(url, {});
+    return { requiresAuth, normal: answer, withoutKey: answer };
+  }
+
+  const normal = await callSlowly(url, { headers: keys.real });
+  if (isDown(normal)) {
+    return { requiresAuth, normal };
+  }
+  return {
+    requiresAuth,
+    normal,
+    withoutKey: await callSlowly(url, {}),
+    withWrongKey: await callSlowly(url, { headers: keys.madeUp }),
+  };
 }
 
 @Injectable()
@@ -108,18 +145,29 @@ export class ScanRunner {
     });
 
     const toCall = await this.saveSkipped(scanId, api.endpoints, results);
-    const credential = this.credentialHeaders(api);
+    const keys = this.keyHeaders(api);
     let failuresInARow = 0;
-    for (const { method, path, requiresAuth } of toCall) {
-      const answer = await callSlowly(api.baseUrl + path, {
-        headers: requiresAuth ? credential : {},
-      });
-      const { statusCode, latencyMs, problem } = answer;
-      await this.prisma.scanResult.create({
-        data: { scanId, method, path, statusCode, latencyMs, problem },
-      });
+    for (const endpoint of toCall) {
+      const { method, path, requiresAuth } = endpoint;
+      const url = api.baseUrl + toRealPath(endpoint);
+      const exchange = await ask(url, requiresAuth, keys);
 
-      failuresInARow = isDown(answer) ? failuresInARow + 1 : 0;
+      const { statusCode, latencyMs, problem } = exchange.normal;
+      await this.prisma.$transaction([
+        this.prisma.scanResult.create({
+          data: { scanId, method, path, statusCode, latencyMs, problem },
+        }),
+        this.prisma.scanFinding.createMany({
+          data: runRules(exchange).map((finding) => ({
+            scanId,
+            method,
+            path,
+            ...finding,
+          })),
+        }),
+      ]);
+
+      failuresInARow = isDown(exchange.normal) ? failuresInARow + 1 : 0;
       if (failuresInARow === MAX_FAILURES_IN_A_ROW) {
         return this.finish(scanId, problem);
       }
@@ -153,14 +201,19 @@ export class ScanRunner {
     return [...toCall];
   }
 
-  private credentialHeaders(api: Api): Record<string, string> {
+  /** The headers for the saved key and for a made-up one, or null. */
+  private keyHeaders(api: Api): KeyHeaders | null {
     if (!api.credentialEncrypted) {
-      return {};
+      return null;
     }
-    const secret = this.cipher.decrypt(api.credentialEncrypted, api.id);
-    return api.credentialHeader
-      ? { [api.credentialHeader]: secret }
-      : { Authorization: `Bearer ${secret}` };
+    const toHeaders = (key: string): Record<string, string> =>
+      api.credentialHeader
+        ? { [api.credentialHeader]: key }
+        : { Authorization: `Bearer ${key}` };
+    return {
+      real: toHeaders(this.cipher.decrypt(api.credentialEncrypted, api.id)),
+      madeUp: toHeaders(`panga-made-up-${randomBytes(16).toString('hex')}`),
+    };
   }
 
   private async finish(scanId: string, problem?: ScanProblem): Promise<void> {

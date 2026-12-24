@@ -71,6 +71,19 @@ describe('API endpoints (e2e)', () => {
       ),
     );
 
+  const savePathValues = (
+    endpointId: string,
+    body: object,
+    token = member.token,
+    id = apiId,
+  ) =>
+    request(app.getHttpServer())
+      .put(
+        `/workspaces/${workspaceId}/apis/${id}/endpoints/${endpointId}/path-values`,
+      )
+      .set('Authorization', `Bearer ${token}`)
+      .send(body);
+
   const link = 'https://api.example.test/openapi.json?version=1';
   const fileWith = (...paths: string[]) =>
     JSON.stringify({
@@ -133,8 +146,8 @@ paths:
 
     const id = expect.any(String);
     expect((await list().expect(200)).body).toEqual([
-      { id, ...orders },
-      { id, ...products },
+      { id, ...orders, pathValues: null },
+      { id, ...products, pathValues: null },
     ]);
 
     const log = await prisma.auditLog.findMany({ where: { workspaceId } });
@@ -286,6 +299,46 @@ paths:
     }
   });
 
+  it('saves, keeps and removes example values for a path', async () => {
+    await upload(fileWith('/orders/{id}', '/orders')).expect(200);
+    const ids = await idsByPath();
+    const save = (values: unknown, path = '/orders/{id}') =>
+      savePathValues(ids[path], { values });
+
+    const { body } = await save({ id: '1' }).expect(200);
+
+    const saved = {
+      id: ids['/orders/{id}'],
+      method: 'GET',
+      path: '/orders/{id}',
+      requiresAuth: false,
+      pathValues: { id: '1' },
+    };
+    expect(body).toEqual(saved);
+    expect(
+      await prisma.auditLog.findFirst({
+        where: { workspaceId, action: 'PATH_VALUES_SAVED' },
+      }),
+    ).toMatchObject({
+      targetId: apiId,
+      details: { method: 'GET', path: '/orders/{id}', pathValues: { id: '1' } },
+    });
+
+    // Importing again keeps them, and so does a mistake.
+    await upload(fileWith('/orders/{id}')).expect(200);
+    await save({ id: '..' }).expect(400);
+    await save({ other: '1' }).expect(400);
+    await save(['1']).expect(400);
+    await save(undefined).expect(400);
+    expect((await list().expect(200)).body).toEqual([saved]);
+
+    expect((await save({}).expect(200)).body.pathValues).toBeNull();
+    expect((await list().expect(200)).body).toMatchObject([
+      { pathValues: null },
+    ]);
+    await save({ id: '1' }, '/orders').expect(404); // removed by the import
+  });
+
   it('checks who is asking', async () => {
     const file = fileWith('/a');
     const viewer = await createUser('VIEWER');
@@ -296,7 +349,11 @@ paths:
         baseUrl: 'https://theirs.example.test',
         environment: 'PRODUCTION',
         workspace: { create: { name } },
+        endpoints: {
+          create: { method: 'GET', path: '/{id}', requiresAuth: false },
+        },
       },
+      include: { endpoints: true },
     });
 
     await list(viewer.token).expect(200);
@@ -309,6 +366,16 @@ paths:
     // Another workspace's API, through your own workspace.
     await list(member.token, theirs.id).expect(404);
     await upload(file, member.token, theirs.id).expect(404);
+
+    const values = { values: { id: '1' } };
+    const theirEndpoint = theirs.endpoints[0].id;
+    await savePathValues(theirEndpoint, values, viewer.token).expect(403);
+    await savePathValues(theirEndpoint, values, outsider.token).expect(404);
+    await savePathValues(theirEndpoint, values).expect(404);
+    await savePathValues(theirEndpoint, values, member.token, theirs.id).expect(
+      404,
+    );
+    await savePathValues('not-a-uuid', values).expect(400);
     await importLink(link, member.token, theirs.id).expect(404);
     expect(safeGet).not.toHaveBeenCalled();
   });

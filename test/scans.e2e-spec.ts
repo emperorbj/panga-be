@@ -271,7 +271,7 @@ describe('Scans (e2e)', () => {
     expect(body[49].createdAt).toBe('2026-01-01T00:01:00.000Z');
   });
 
-  it('shows one scan with its results', async () => {
+  it('shows one scan with its findings and results', async () => {
     const orders = {
       method: 'GET',
       path: '/orders',
@@ -286,12 +286,24 @@ describe('Scans (e2e)', () => {
       latencyMs: null,
       problem: 'NOT_GET',
     } as const;
+    const at = (path: string) => ({ method: 'GET', path }) as const;
     const { id } = await prisma.scan.create({
       data: {
         apiId,
         status: 'COMPLETED',
         certificateExpiresAt: new Date('2027-04-14T00:00:00Z'),
         results: { create: [create, orders] },
+        findings: {
+          create: [
+            { ...at('/a'), rule: 'PERSONAL_DATA', evidence: 'Emails' },
+            {
+              ...at('/b'),
+              rule: 'AUTH_NOT_ENFORCED',
+              evidence: 'Returned 200',
+            },
+            { ...at('/c'), rule: 'OLD_RULE', evidence: 'No longer checked' },
+          ],
+        },
       },
     });
 
@@ -305,6 +317,19 @@ describe('Scans (e2e)', () => {
       createdAt: expect.any(String),
       startedAt: null,
       finishedAt: null,
+      findings: [
+        {
+          rule: 'AUTH_NOT_ENFORCED',
+          severity: 'CRITICAL',
+          title: 'Answers without a login',
+          method: 'GET',
+          path: '/b',
+          evidence: 'Returned 200',
+          advice: expect.any(String),
+          owasp: 'API2:2023 Broken Authentication',
+        },
+        expect.objectContaining({ rule: 'PERSONAL_DATA', severity: 'INFO' }),
+      ],
       results: [orders, create],
     });
   });

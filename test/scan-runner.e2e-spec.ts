@@ -5,7 +5,10 @@ import { Test } from '@nestjs/testing';
 import { CredentialCipher } from './../src/apis/credential-cipher.js';
 import { AppModule } from './../src/app.module.js';
 import { safeGet, SafeGetError } from './../src/common/safe-get.js';
-import type { HttpMethod } from './../src/generated/prisma/client.js';
+import type {
+  CredentialType,
+  HttpMethod,
+} from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import { ScanRunner } from './../src/scans/scan-runner.js';
 
@@ -47,10 +50,25 @@ describe('Scan runner (e2e)', () => {
   const answer = (status = 200) => ({
     status,
     headers: {},
-    body: 'private data',
+    body: '{}',
     latencyMs: 85,
     certificateExpiresAt: EXPIRES_AT,
   });
+
+  const saveKey = (
+    credentialType: CredentialType = 'API_KEY',
+    credentialHeader: string | null = 'X-API-Key',
+  ) =>
+    prisma.api.update({
+      where: { id: apiId },
+      data: {
+        credentialType,
+        credentialHeader,
+        credentialEncrypted: app
+          .get(CredentialCipher)
+          .encrypt('my-secret', apiId),
+      },
+    });
 
   const getScan = () =>
     prisma.scan.findUniqueOrThrow({
@@ -157,32 +175,102 @@ describe('Scan runner (e2e)', () => {
   });
 
   it.each([
-    ['BEARER', null, { Authorization: 'Bearer my-secret' }],
-    ['API_KEY', 'X-API-Key', { 'X-API-Key': 'my-secret' }],
+    [
+      'BEARER',
+      null,
+      { Authorization: 'Bearer my-secret' },
+      { Authorization: expect.stringMatching(/^Bearer panga-made-up-\w{32}$/) },
+    ],
+    [
+      'API_KEY',
+      'X-API-Key',
+      { 'X-API-Key': 'my-secret' },
+      { 'X-API-Key': expect.stringMatching(/^panga-made-up-\w{32}$/) },
+    ],
   ] as const)(
     'sends a %s credential only where a login is needed',
-    async (credentialType, credentialHeader, headers) => {
+    async (credentialType, credentialHeader, headers, madeUp) => {
       await addEndpoints(['GET', '/open'], ['GET', '/private', true]);
-      await prisma.api.update({
-        where: { id: apiId },
-        data: {
-          credentialType,
-          credentialHeader,
-          credentialEncrypted: app
-            .get(CredentialCipher)
-            .encrypt('my-secret', apiId),
-        },
-      });
+      await saveKey(credentialType, credentialHeader);
 
       await runner.run(scanId);
 
       expect(vi.mocked(safeGet).mock.calls).toEqual([
         [BASE_URL, { timeoutMs: 60_000 }],
-        [`${BASE_URL}/open`, { headers: {} }],
+        [`${BASE_URL}/open`, {}],
         [`${BASE_URL}/private`, { headers }],
+        [`${BASE_URL}/private`, {}],
+        [`${BASE_URL}/private`, { headers: madeUp }],
       ]);
     },
   );
+
+  it('uses the example values for a path', async () => {
+    await addEndpoints(['GET', '/orders/{id}'], ['GET', '/users/{id}']);
+    await prisma.apiEndpoint.updateMany({
+      where: { apiId, path: '/orders/{id}' },
+      data: { pathValues: { id: 'a/1' } },
+    });
+
+    await runner.run(scanId);
+
+    expect(calledUrls()).toEqual([BASE_URL, `${BASE_URL}/orders/a%2F1`]);
+    expect((await getScan()).results).toMatchObject([
+      { path: '/orders/{id}', statusCode: 200, problem: null },
+      { path: '/users/{id}', problem: 'NEEDS_PATH_VALUE' },
+    ]);
+  });
+
+  it('saves what is wrong, but never the private data', async () => {
+    await addEndpoints(['GET', '/orders', true], ['GET', '/users']);
+    await saveKey();
+    vi.mocked(safeGet).mockImplementation(async (url, options) => ({
+      ...answer(options?.headers?.['X-API-Key'] === undefined ? 200 : 403),
+      body: url.endsWith('/users')
+        ? '[{ "email": "ada@shop.com", "password": "hunter2" }]'
+        : '{}',
+    }));
+
+    await runner.run(scanId);
+
+    const findings = await prisma.scanFinding.findMany({
+      where: { scanId },
+      omit: { scanId: true, method: true },
+      orderBy: [{ path: 'asc' }, { rule: 'asc' }],
+    });
+    expect(findings).toEqual([
+      {
+        path: '/orders',
+        rule: 'AUTH_NOT_ENFORCED',
+        evidence: 'Returned 200 without a key',
+      },
+      {
+        path: '/users',
+        rule: 'PASSWORD_EXPOSED',
+        evidence: '1 found, for example *** in [].password',
+      },
+      {
+        path: '/users',
+        rule: 'PERSONAL_DATA_PUBLIC',
+        evidence: '1 found, for example a***@shop.com in [].email',
+      },
+    ]);
+  });
+
+  it('sends no extra requests when the first gets no answer', async () => {
+    await addEndpoints(['GET', '/orders', true]);
+    await saveKey();
+    vi.mocked(safeGet).mockImplementation(async (url) => {
+      if (url === BASE_URL) {
+        return answer();
+      }
+      throw new SafeGetError('TIMEOUT');
+    });
+
+    await runner.run(scanId);
+
+    expect(safeGet).toHaveBeenCalledTimes(2);
+  });
 
   it('sends one request at a time, with a pause for each', async () => {
     await addEndpoints(['GET', '/a'], ['GET', '/b'], ['GET', '/c']);

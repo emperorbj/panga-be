@@ -7,6 +7,7 @@ import {
   ParseFilePipe,
   ParseUUIDPipe,
   Post,
+  Put,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -29,6 +30,7 @@ import {
   EndpointChangesDto,
   EndpointDto,
   OpenApiLinkDto,
+  SavePathValuesDto,
 } from './dto/endpoint.dto.js';
 import { EndpointsService } from './endpoints.service.js';
 
@@ -139,5 +141,44 @@ export class EndpointsController {
     @Param('apiId', ParseUUIDPipe) apiId: string,
   ): Promise<EndpointDto[]> {
     return this.endpointsService.list(workspaceId, apiId);
+  }
+
+  @Put('endpoints/:endpointId/path-values')
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({
+    summary: 'Set example values for a path (members and owners)',
+    description:
+      'Lets a scan call a path such as /orders/{id}. Use the id of test data, not of a real customer. Scans only call GET endpoints.',
+  })
+  @ApiOkResponse({ type: EndpointDto })
+  @ApiBadRequestResponse({
+    description:
+      'A value is missing, unknown or invalid, or an id is not a UUID',
+    example: {
+      message: 'Give a value for each of: id',
+      error: 'Bad Request',
+      statusCode: 400,
+    },
+  })
+  @ApiNotFoundResponse({
+    description: 'No such workspace, API or endpoint, or you are not a member',
+    example: {
+      message: 'Endpoint not found',
+      error: 'Not Found',
+      statusCode: 404,
+    },
+  })
+  savePathValues(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+    @Param('endpointId', ParseUUIDPipe) endpointId: string,
+    @Body() { values }: SavePathValuesDto,
+  ): Promise<EndpointDto> {
+    return this.endpointsService.savePathValues(
+      workspaceId,
+      apiId,
+      endpointId,
+      values,
+    );
   }
 }

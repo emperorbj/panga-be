@@ -1,9 +1,12 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
 import { downloadFile } from '../common/download-file.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ApisService } from './apis.service.js';
+import type { EndpointDto } from './dto/endpoint.dto.js';
 import { parseOpenApi, type ParsedEndpoint } from './openapi-parser.js';
+import { checkPathValues } from './path-values.js';
 
 const toFilter = ({ method, path }: ParsedEndpoint) => ({ method, path });
 
@@ -31,14 +34,59 @@ export class EndpointsService {
     private readonly audit: AuditService,
   ) {}
 
-  async list(workspaceId: string, apiId: string) {
+  async list(workspaceId: string, apiId: string): Promise<EndpointDto[]> {
     await this.apis.get(workspaceId, apiId); // 404 if it isn't theirs
 
-    return this.prisma.apiEndpoint.findMany({
+    const endpoints = await this.prisma.apiEndpoint.findMany({
       where: { apiId },
-      select: { id: true, method: true, path: true, requiresAuth: true },
+      omit: { apiId: true },
       orderBy: [{ path: 'asc' }, { method: 'asc' }],
     });
+    return endpoints.map((endpoint) => ({
+      ...endpoint,
+      pathValues: endpoint.pathValues as Record<string, string> | null,
+    }));
+  }
+
+  /** Saves the values that turn /orders/{id} into a path we can call. */
+  async savePathValues(
+    workspaceId: string,
+    apiId: string,
+    endpointId: string,
+    values: Record<string, unknown>,
+  ): Promise<EndpointDto> {
+    const endpoint = await this.prisma.apiEndpoint.findUnique({
+      where: { id: endpointId, apiId, api: { workspaceId } },
+      omit: { apiId: true },
+    });
+    if (!endpoint) {
+      throw new NotFoundException('Endpoint not found');
+    }
+
+    let pathValues: Record<string, string> | null = null;
+    if (Object.keys(values).length > 0) {
+      checkPathValues(endpoint.path, values);
+      pathValues = values;
+    }
+
+    const { method, path } = endpoint;
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.apiEndpoint.updateMany({
+        where: { id: endpointId },
+        data: { pathValues: pathValues ?? Prisma.DbNull },
+      });
+      // An import removed it a moment ago.
+      if (count === 0) {
+        throw new NotFoundException('Endpoint not found');
+      }
+      await this.audit.record(tx, {
+        workspaceId,
+        action: 'PATH_VALUES_SAVED',
+        targetId: apiId,
+        details: { method, path, pathValues },
+      });
+    });
+    return { ...endpoint, pathValues };
   }
 
   /** Like importFile, but downloads the file from a public address. */

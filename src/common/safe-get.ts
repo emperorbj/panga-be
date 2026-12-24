@@ -16,11 +16,15 @@ export type SafeGetFailure =
   | 'UNREACHABLE';
 
 export class SafeGetError extends Error {
+  /** Only for TOO_LARGE, because then the server did answer. */
+  readonly status?: number;
+
   constructor(
     readonly reason: SafeGetFailure,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { status?: number },
   ) {
     super(`Request failed: ${reason}`, options);
+    this.status = options?.status;
   }
 }
 
@@ -98,7 +102,7 @@ async function readBody(response: IncomingMessage): Promise<string> {
   for await (const chunk of response as AsyncIterable<Buffer>) {
     size += chunk.length;
     if (size > ONE_MEGABYTE) {
-      throw new SafeGetError('TOO_LARGE');
+      throw new SafeGetError('TOO_LARGE', { status: response.statusCode });
     }
     chunks.push(chunk);
   }

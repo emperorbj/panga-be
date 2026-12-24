@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsUrl, MaxLength } from 'class-validator';
+import { IsObject, IsUrl, MaxLength } from 'class-validator';
 import { HttpMethod } from '../../generated/prisma/client.js';
 
 export class OpenApiLinkDto {
@@ -30,6 +30,27 @@ export class EndpointSummaryDto {
 export class EndpointDto extends EndpointSummaryDto {
   @ApiProperty({ format: 'uuid' })
   id: string;
+
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    nullable: true,
+    example: { id: '1' },
+    description: 'The example values a scan uses in the path, or null',
+  })
+  pathValues: Record<string, string> | null;
+}
+
+export class SavePathValuesDto {
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    example: { id: '1' },
+    description:
+      'One value for each name in the path, or {} to remove the saved values',
+  })
+  @IsObject()
+  values: Record<string, unknown>;
 }
 
 export class EndpointChangesDto {

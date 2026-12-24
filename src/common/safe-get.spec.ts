@@ -171,6 +171,7 @@ describe('safeGet', () => {
 
     await expect(safeGet(`https://${HOST}:${port}`)).rejects.toMatchObject({
       reason: 'TOO_LARGE',
+      status: 200,
     });
   });
 

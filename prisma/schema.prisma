@@ -38,6 +38,7 @@ enum AuditAction {
   CREDENTIAL_REMOVED
   HOST_VERIFIED
   OPENAPI_IMPORTED
+  PATH_VALUES_SAVED
   SCAN_STARTED
 }
 
@@ -206,6 +207,8 @@ model ApiEndpoint {
   method       HttpMethod
   path         String
   requiresAuth Boolean    @map("requires_auth")
+  // Example values for the names in the path, such as { "id": "1" }
+  pathValues   Json?      @map("path_values")
   api          Api        @relation(fields: [apiId], references: [id], onDelete: Cascade)
 
   @@unique([apiId, method, path])
@@ -238,16 +241,17 @@ enum ScanProblem {
 }
 
 model Scan {
-  id                   String       @id @default(uuid(7)) @db.Uuid
-  apiId                String       @map("api_id") @db.Uuid
-  status               ScanStatus   @default(QUEUED)
+  id                   String        @id @default(uuid(7)) @db.Uuid
+  apiId                String        @map("api_id") @db.Uuid
+  status               ScanStatus    @default(QUEUED)
   problem              ScanProblem?
-  certificateExpiresAt DateTime?    @map("certificate_expires_at") @db.Timestamptz(3)
-  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  startedAt            DateTime?    @map("started_at") @db.Timestamptz(3)
-  finishedAt           DateTime?    @map("finished_at") @db.Timestamptz(3)
-  api                  Api          @relation(fields: [apiId], references: [id], onDelete: Cascade)
+  certificateExpiresAt DateTime?     @map("certificate_expires_at") @db.Timestamptz(3)
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt            DateTime?     @map("started_at") @db.Timestamptz(3)
+  finishedAt           DateTime?     @map("finished_at") @db.Timestamptz(3)
+  api                  Api           @relation(fields: [apiId], references: [id], onDelete: Cascade)
   results              ScanResult[]
+  findings             ScanFinding[]
 
   @@index([apiId])
   @@map("scans")
@@ -265,4 +269,18 @@ model ScanResult {
 
   @@id([scanId, method, path])
   @@map("scan_results")
+}
+
+model ScanFinding {
+  scanId   String     @map("scan_id") @db.Uuid
+  method   HttpMethod
+  path     String
+  // The id of a rule in rules.ts
+  rule     String
+  // What we saw. Private data is always hidden.
+  evidence String
+  scan     Scan       @relation(fields: [scanId], references: [id], onDelete: Cascade)
+
+  @@id([scanId, method, path, rule])
+  @@map("scan_findings")
 }

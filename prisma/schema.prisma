@@ -36,6 +36,7 @@ enum AuditAction {
   API_DELETED
   CREDENTIAL_SAVED
   CREDENTIAL_REMOVED
+  HOST_VERIFIED
 }
 
 model User {
@@ -54,13 +55,14 @@ model User {
 }
 
 model Workspace {
-  id          String                @id @default(uuid(7)) @db.Uuid
-  name        String
-  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
-  memberships Membership[]
-  invitations WorkspaceInvitation[]
-  apis        Api[]
-  auditLogs   AuditLog[]
+  id                String                @id @default(uuid(7)) @db.Uuid
+  name              String
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  memberships       Membership[]
+  invitations       WorkspaceInvitation[]
+  apis              Api[]
+  auditLogs         AuditLog[]
+  hostVerifications HostVerification[]
 
   @@map("workspaces")
 }
@@ -169,4 +171,16 @@ model AuditLog {
 
   @@index([workspaceId, createdAt])
   @@map("audit_logs")
+}
+
+model HostVerification {
+  workspaceId String    @map("workspace_id") @db.Uuid
+  host        String
+  code        String
+  verifiedAt  DateTime? @map("verified_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, host])
+  @@map("host_verifications")
 }

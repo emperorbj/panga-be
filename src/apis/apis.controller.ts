@@ -18,12 +18,16 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
+import { minutes, Throttle } from '@nestjs/throttler';
 import { ApiProtected } from '../common/api-protected.decorator.js';
 import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
 import { ApisService } from './apis.service.js';
 import { ApiDto, CreateApiDto, UpdateApiDto } from './dto/api.dto.js';
 import { SaveCredentialDto } from './dto/credential.dto.js';
+import { VerificationDto } from './dto/verification.dto.js';
+import { VerificationService } from './verification.service.js';
 
 const invalidInput = {
   description: 'Invalid input',
@@ -62,7 +66,10 @@ const duplicateUrl = {
 @ApiProtected()
 @Controller('workspaces/:workspaceId/apis')
 export class ApisController {
-  constructor(private readonly apisService: ApisService) {}
+  constructor(
+    private readonly apisService: ApisService,
+    private readonly verificationService: VerificationService,
+  ) {}
 
   @Post()
   @RequireWorkspaceRole('MEMBER')
@@ -168,5 +175,46 @@ export class ApisController {
     @Param('apiId', ParseUUIDPipe) apiId: string,
   ): Promise<void> {
     await this.apisService.removeCredential(workspaceId, apiId);
+  }
+
+  @Get(':apiId/verification')
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('VIEWER')
+  @ApiOperation({
+    summary: "Get the code that proves you own the API's host",
+    description:
+      'Put the code in a text file at fileUrl, then call verify. One code covers all APIs on the same host.',
+  })
+  @ApiOkResponse({ type: VerificationDto })
+  @ApiBadRequestResponse(invalidId)
+  getVerification(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+  ): Promise<VerificationDto> {
+    return this.verificationService.get(workspaceId, apiId);
+  }
+
+  @Post(':apiId/verify')
+  @HttpCode(200)
+  // Each call makes us visit someone's server.
+  @Throttle({ default: { limit: 20, ttl: minutes(1) } })
+  @ApiNotFoundResponse(apiNotFound)
+  @RequireWorkspaceRole('MEMBER')
+  @ApiOperation({ summary: 'Check the verification file (members and owners)' })
+  @ApiOkResponse({ type: VerificationDto })
+  @ApiBadRequestResponse(invalidId)
+  @ApiUnprocessableEntityResponse({
+    description: 'Not verified. The message says what to fix',
+    example: {
+      message: 'File not found',
+      error: 'Unprocessable Entity',
+      statusCode: 422,
+    },
+  })
+  verify(
+    @Param('workspaceId') workspaceId: string,
+    @Param('apiId', ParseUUIDPipe) apiId: string,
+  ): Promise<VerificationDto> {
+    return this.verificationService.verify(workspaceId, apiId);
   }
 }

@@ -14,11 +14,11 @@ const METHODS = [
 const MAX_ENDPOINTS = 1000;
 const MAX_PATH_LENGTH = 500;
 
-export interface ParsedEndpoint {
+export type ParsedEndpoint = {
   method: Uppercase<(typeof METHODS)[number]>;
   path: string;
   requiresAuth: boolean;
-}
+};
 
 type JsonObject = Record<string, unknown>;
 

@@ -25,7 +25,11 @@ import { minutes, Throttle } from '@nestjs/throttler';
 import { ApiProtected } from '../common/api-protected.decorator.js';
 import { RequireWorkspaceRole } from '../workspaces/workspace-role.guard.js';
 import { apiNotFound, invalidId } from './apis.controller.js';
-import { EndpointDto, OpenApiLinkDto } from './dto/endpoint.dto.js';
+import {
+  EndpointChangesDto,
+  EndpointDto,
+  OpenApiLinkDto,
+} from './dto/endpoint.dto.js';
 import { EndpointsService } from './endpoints.service.js';
 
 const FIVE_MEGABYTES = 5 * 1024 * 1024;
@@ -49,7 +53,7 @@ export class EndpointsController {
   @ApiOperation({
     summary: 'Upload an OpenAPI file (members and owners)',
     description:
-      "OpenAPI 3 or Swagger 2, as JSON or YAML, up to 5 MB and 1000 endpoints. Replaces the API's current endpoints.",
+      'OpenAPI 3 or Swagger 2, as JSON or YAML, up to 5 MB and 1000 endpoints. Returns what changed since the last import.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -59,7 +63,7 @@ export class EndpointsController {
       properties: { file: { type: 'string', format: 'binary' } },
     },
   })
-  @ApiOkResponse({ type: [EndpointDto] })
+  @ApiOkResponse({ type: EndpointChangesDto })
   @ApiBadRequestResponse({
     description: 'No file, or a file we cannot read',
     example: {
@@ -80,7 +84,7 @@ export class EndpointsController {
     @Param('workspaceId') workspaceId: string,
     @Param('apiId', ParseUUIDPipe) apiId: string,
     @UploadedFile(new ParseFilePipe()) file: { buffer: Buffer },
-  ): Promise<EndpointDto[]> {
+  ): Promise<EndpointChangesDto> {
     return this.endpointsService.importFile(
       workspaceId,
       apiId,
@@ -97,9 +101,9 @@ export class EndpointsController {
   @ApiOperation({
     summary: 'Import an OpenAPI file from a link (members and owners)',
     description:
-      "The file must be public and at most 1 MB. We never send the API's saved credential. Replaces the API's current endpoints.",
+      "The file must be public and at most 1 MB. We never send the API's saved credential. Returns what changed since the last import.",
   })
-  @ApiOkResponse({ type: [EndpointDto] })
+  @ApiOkResponse({ type: EndpointChangesDto })
   @ApiBadRequestResponse({
     description: 'Invalid link, or a file we cannot read',
     example: {
@@ -120,7 +124,7 @@ export class EndpointsController {
     @Param('workspaceId') workspaceId: string,
     @Param('apiId', ParseUUIDPipe) apiId: string,
     @Body() dto: OpenApiLinkDto,
-  ): Promise<EndpointDto[]> {
+  ): Promise<EndpointChangesDto> {
     return this.endpointsService.importLink(workspaceId, apiId, dto.url);
   }
 

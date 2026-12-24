@@ -16,10 +16,7 @@ export class OpenApiLinkDto {
   url: string;
 }
 
-export class EndpointDto {
-  @ApiProperty({ format: 'uuid' })
-  id: string;
-
+export class EndpointSummaryDto {
   @ApiProperty({ enum: HttpMethod, enumName: 'HttpMethod' })
   method: HttpMethod;
 
@@ -28,4 +25,23 @@ export class EndpointDto {
 
   @ApiProperty({ description: 'Whether the file says it needs a login' })
   requiresAuth: boolean;
+}
+
+export class EndpointDto extends EndpointSummaryDto {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+}
+
+export class EndpointChangesDto {
+  @ApiProperty({ type: [EndpointSummaryDto] })
+  added: EndpointSummaryDto[];
+
+  @ApiProperty({ type: [EndpointSummaryDto] })
+  removed: EndpointSummaryDto[];
+
+  @ApiProperty({
+    type: [EndpointSummaryDto],
+    description: 'Their requiresAuth is different now. Shows the new value',
+  })
+  changed: EndpointSummaryDto[];
 }

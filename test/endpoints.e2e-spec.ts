@@ -58,6 +58,13 @@ describe('API endpoints (e2e)', () => {
       .get(`/workspaces/${workspaceId}/apis/${id}/endpoints`)
       .set('Authorization', `Bearer ${token}`);
 
+  const idsByPath = async (): Promise<Record<string, string>> =>
+    Object.fromEntries(
+      (await list().expect(200)).body.map(
+        ({ path, id }: { path: string; id: string }) => [path, id],
+      ),
+    );
+
   const link = 'https://api.example.test/openapi.json?version=1';
   const fileWith = (...paths: string[]) =>
     JSON.stringify({
@@ -113,21 +120,87 @@ paths:
 `;
     const response = await upload(file).expect(200);
 
+    const products = { method: 'GET', path: '/products', requiresAuth: false };
+    const orders = { method: 'POST', path: '/orders', requiresAuth: true };
+    const changes = { added: [products, orders], removed: [], changed: [] };
+    expect(response.body).toEqual(changes);
+
     const id = expect.any(String);
-    expect(response.body).toEqual([
-      { id, method: 'POST', path: '/orders', requiresAuth: true },
-      { id, method: 'GET', path: '/products', requiresAuth: false },
+    expect((await list().expect(200)).body).toEqual([
+      { id, ...orders },
+      { id, ...products },
     ]);
-    expect((await list().expect(200)).body).toEqual(response.body);
 
     const log = await prisma.auditLog.findMany({ where: { workspaceId } });
     expect(log).toMatchObject([
       {
         action: 'OPENAPI_IMPORTED',
         targetId: apiId,
-        details: { endpoints: 2 },
+        details: changes,
       },
     ]);
+  });
+
+  it('shows what changed and keeps the ids of the rest', async () => {
+    const file = (paths: object) => JSON.stringify({ openapi: '3.1.0', paths });
+    const login = { security: [{ bearer: [] }] };
+    const before = {
+      '/same': { get: login },
+      '/opened': { get: login },
+      '/closed': { get: {} },
+      '/moved': { get: {} },
+      '/old': { get: login },
+    };
+    const after = {
+      '/same': { get: login },
+      '/opened': { get: {} },
+      '/closed': { get: login },
+      '/moved': { post: {} },
+      '/new': { get: {} },
+    };
+    await upload(file(before)).expect(200);
+    const idsBefore = await idsByPath();
+
+    const { body } = await upload(file(after)).expect(200);
+
+    expect(body).toEqual({
+      added: [
+        { method: 'POST', path: '/moved', requiresAuth: false },
+        { method: 'GET', path: '/new', requiresAuth: false },
+      ],
+      removed: [
+        { method: 'GET', path: '/moved', requiresAuth: false },
+        { method: 'GET', path: '/old', requiresAuth: true },
+      ],
+      changed: [
+        { method: 'GET', path: '/opened', requiresAuth: false },
+        { method: 'GET', path: '/closed', requiresAuth: true },
+      ],
+    });
+    const idsAfter = await idsByPath();
+    expect(Object.keys(idsAfter).sort()).toEqual(Object.keys(after).sort());
+    for (const path of ['/same', '/opened', '/closed']) {
+      expect(idsAfter[path]).toBe(idsBefore[path]);
+    }
+
+    const again = await upload(file(after)).expect(200);
+    expect(again.body).toEqual({ added: [], removed: [], changed: [] });
+  });
+
+  it('handles 1000 endpoints that all change', async () => {
+    const file = (operation: object) =>
+      JSON.stringify({
+        openapi: '3.1.0',
+        paths: Object.fromEntries(
+          Array.from({ length: 1000 }, (_, i) => [`/${i}`, { get: operation }]),
+        ),
+      });
+    await upload(file({})).expect(200);
+    const opened = await upload(file({ security: [{ a: [] }] })).expect(200);
+    expect(opened.body.changed).toHaveLength(1000);
+
+    const replaced = await upload(fileWith('/only')).expect(200);
+    expect(replaced.body.removed).toHaveLength(1000);
   });
 
   it('replaces the list, but keeps it when the new file is broken', async () => {
@@ -152,7 +225,7 @@ paths:
 
     const response = await importLink(link).expect(200);
 
-    expect(response.body).toMatchObject([{ path: '/linked' }]);
+    expect(response.body.added).toMatchObject([{ path: '/linked' }]);
     // Only the address: no credential goes with it.
     expect(safeGet).toHaveBeenCalledExactlyOnceWith(link);
   });

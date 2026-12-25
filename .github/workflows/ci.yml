@@ -99,12 +99,6 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # Before the new code, so a migration must also work with the old code.
-      - name: Migrate the database
-        run: |
-          DIRECT_URL=$(aws ssm get-parameter --name /panga/DIRECT_URL --with-decryption --query Parameter.Value --output text)
-          echo "::add-mask::$DIRECT_URL"
-          export DIRECT_URL
-          npx prisma migrate deploy
-
-      - run: npx cdk deploy Panga --require-approval never
+      - run: bash infra/deploy.sh
+        env:
+          PRODUCTION_ENV: ${{ secrets.PRODUCTION_ENV }}

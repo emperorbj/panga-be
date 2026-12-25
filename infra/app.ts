@@ -1,7 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import * as gateway from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpServiceDiscoveryIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
-import * as budgets from 'aws-cdk-lib/aws-budgets';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { DockerImageAsset, Platform } from 'aws-cdk-lib/aws-ecr-assets';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
@@ -12,9 +11,8 @@ import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 
 const API_PORT = 3000;
 const CLIENT_IP_HEADER = 'x-client-ip';
-const MONTHLY_BUDGET_USD = 30;
 
-/** Saved by hand in Parameter Store, as /panga/<name>. Never in this file. */
+/** deploy.sh saves these in Parameter Store. Never put a value in this file. */
 const SECRETS = [
   'DATABASE_URL',
   'REDIS_URL',
@@ -32,39 +30,13 @@ const env = {
   region: process.env.CDK_DEFAULT_REGION,
 };
 
-/** Deployed once, from your computer: the budget, and access for GitHub. */
+/** Uploaded once, in the AWS console: lets GitHub deploy. */
 function createAccountStack() {
   const stack = new cdk.Stack(app, 'PangaAccount', { env });
 
-  const email = new cdk.CfnParameter(stack, 'BudgetEmail', {
-    description: 'Gets an email when the costs are high',
-  });
   const subject = new cdk.CfnParameter(stack, 'GitHubSubject', {
     description: 'What GitHub calls the main branch. CI prints it',
     allowedPattern: 'repo:[^*]+:ref:refs/heads/main',
-  });
-
-  const alertAt = (
-    threshold: number,
-    notificationType: 'ACTUAL' | 'FORECASTED',
-  ) => ({
-    notification: {
-      comparisonOperator: 'GREATER_THAN',
-      notificationType,
-      threshold, // percent
-    },
-    subscribers: [{ subscriptionType: 'EMAIL', address: email.valueAsString }],
-  });
-  new budgets.CfnBudget(stack, 'Budget', {
-    budget: {
-      budgetType: 'COST',
-      timeUnit: 'MONTHLY',
-      budgetLimit: { amount: MONTHLY_BUDGET_USD, unit: 'USD' },
-    },
-    notificationsWithSubscribers: [
-      alertAt(50, 'ACTUAL'),
-      alertAt(100, 'FORECASTED'),
-    ],
   });
 
   // GitHub proves who it is with a short-lived token, so it needs no AWS key.
@@ -90,12 +62,12 @@ function createAccountStack() {
   );
   role.addToPolicy(
     new iam.PolicyStatement({
-      actions: ['ssm:GetParameter'],
+      actions: ['ssm:PutParameter'],
       resources: [
         stack.formatArn({
           service: 'ssm',
           resource: 'parameter',
-          resourceName: 'panga/DIRECT_URL',
+          resourceName: 'panga/*',
         }),
       ],
     }),

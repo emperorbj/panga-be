@@ -66,3 +66,45 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:e2e
+
+      # AWS needs this once, to know which repository may deploy.
+      - run: echo "repo:${REPOSITORY%/*}@$OWNER_ID/${REPOSITORY#*/}@$REPOSITORY_ID:ref:refs/heads/main"
+        env:
+          REPOSITORY: ${{ github.repository }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+
+  deploy:
+    needs: test
+    # Skipped until AWS is set up and these two variables exist on GitHub.
+    if: github.event_name == 'push' && vars.AWS_DEPLOY_ROLE != '' && vars.AWS_REGION != ''
+    runs-on: ubuntu-24.04-arm # the same processor type as our servers
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # to prove to AWS who we are
+    concurrency:
+      group: deploy
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Before the new code, so a migration must also work with the old code.
+      - name: Migrate the database
+        run: |
+          DIRECT_URL=$(aws ssm get-parameter --name /panga/DIRECT_URL --with-decryption --query Parameter.Value --output text)
+          echo "::add-mask::$DIRECT_URL"
+          export DIRECT_URL
+          npx prisma migrate deploy
+
+      - run: npx cdk deploy Panga --require-approval never

@@ -1,0 +1,11 @@
+# Only what the Dockerfile needs. Above all, never .env
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!nest-cli.json
+!prisma7.config.ts
+!prisma
+!src
+src/generated

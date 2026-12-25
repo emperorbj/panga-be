@@ -1,4 +1,3 @@
-import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { CredentialCipher } from './apis/credential-cipher.js';
@@ -11,10 +10,9 @@ import {
   AlertQueueModule,
   QueueConnectionModule,
   ScanQueueModule,
-  SCHEDULE_QUEUE,
 } from './scans/scan-queue.js';
 import { ScanRunner } from './scans/scan-runner.js';
-import { ScheduleProcessor } from './scans/schedule-processor.js';
+import { ScheduleTimer } from './scans/schedule-timer.js';
 import { ScheduledScans } from './scans/scheduled-scans.js';
 
 /** Only what a scan needs: no controllers, logins or Swagger. */
@@ -25,7 +23,6 @@ import { ScheduledScans } from './scans/scheduled-scans.js';
     QueueConnectionModule,
     ScanQueueModule,
     AlertQueueModule,
-    BullModule.registerQueue({ name: SCHEDULE_QUEUE }),
   ],
   providers: [
     AlertProcessor,
@@ -33,7 +30,7 @@ import { ScheduledScans } from './scans/scheduled-scans.js';
     EmailSender,
     ScanProcessor,
     ScanRunner,
-    ScheduleProcessor,
+    ScheduleTimer,
     ScheduledScans,
   ],
 })

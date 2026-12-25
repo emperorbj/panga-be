@@ -3,8 +3,17 @@ import { ConfigService } from '@nestjs/config';
 import type { Env } from '../config/env.js';
 
 export const SCAN_QUEUE = 'scans';
-export const SCHEDULE_QUEUE = 'schedule';
 export const ALERT_QUEUE = 'alerts';
+
+/**
+ * How often an idle worker asks Redis for work. A new job still starts at
+ * once. Upstash counts every command, and by default there are too many.
+ */
+export const QUIET_WORKER = {
+  drainDelay: 60, // seconds
+  // How long until a scan continues after its worker was stopped.
+  stalledInterval: 5 * 60 * 1000,
+};
 
 /** What a job holds. Everything else stays in Postgres. */
 export interface ScanJob {

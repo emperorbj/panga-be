@@ -5,10 +5,10 @@ import { EmailSender } from '../email/email-sender.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { writeAlertEmail } from './alert-email.js';
 import { bySeverity, describeFinding } from './describe-finding.js';
-import { ALERT_QUEUE, type ScanJob } from './scan-queue.js';
+import { ALERT_QUEUE, QUIET_WORKER, type ScanJob } from './scan-queue.js';
 
 /** Emails the owners when a scan found something serious. */
-@Processor(ALERT_QUEUE)
+@Processor(ALERT_QUEUE, QUIET_WORKER)
 export class AlertProcessor extends WorkerHost {
   private readonly logger = new Logger(AlertProcessor.name);
 

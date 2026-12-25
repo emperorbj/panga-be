@@ -13,11 +13,10 @@ import { PrismaService } from './../src/prisma/prisma.service.js';
 import {
   ALERT_QUEUE,
   SCAN_QUEUE,
-  SCHEDULE_QUEUE,
   type ScanJob,
 } from './../src/scans/scan-queue.js';
 import { ScanRunner } from './../src/scans/scan-runner.js';
-import { ScheduleProcessor } from './../src/scans/schedule-processor.js';
+import { ScheduleTimer } from './../src/scans/schedule-timer.js';
 import { WorkerModule } from './../src/worker.module.js';
 
 describe('Scans (e2e)', () => {
@@ -89,7 +88,7 @@ describe('Scans (e2e)', () => {
       .overrideProvider(EmailSender)
       .useValue({ send: sendEmail })
       // It could start scans of the real APIs in this database.
-      .overrideProvider(ScheduleProcessor)
+      .overrideProvider(ScheduleTimer)
       .useValue({})
       .compile();
     worker.useLogger(false);
@@ -97,11 +96,9 @@ describe('Scans (e2e)', () => {
     try {
       await test(worker);
     } finally {
-      for (const name of [SCHEDULE_QUEUE, ALERT_QUEUE]) {
-        await worker
-          .get<Queue>(getQueueToken(name))
-          .obliterate({ force: true });
-      }
+      await worker
+        .get<Queue>(getQueueToken(ALERT_QUEUE))
+        .obliterate({ force: true });
       await worker.close();
     }
   };

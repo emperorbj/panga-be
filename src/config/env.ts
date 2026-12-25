@@ -1,13 +1,10 @@
 import { z } from 'zod';
 
-const postgresUrl = z.url({
-  protocol: /^postgres(ql)?$/,
-  error: 'must be a PostgreSQL connection URL',
-});
-
 export const envSchema = z.object({
-  DATABASE_URL: postgresUrl,
-  DIRECT_URL: postgresUrl,
+  DATABASE_URL: z.url({
+    protocol: /^postgres(ql)?$/,
+    error: 'must be a PostgreSQL connection URL',
+  }),
   REDIS_URL: z.url({
     protocol: /^rediss?$/,
     error: 'must be a Redis connection URL',

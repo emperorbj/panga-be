@@ -2,18 +2,13 @@ import { Module, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
-import {
-  minutes,
-  normalizeIp,
-  ThrottlerGuard,
-  ThrottlerModule,
-} from '@nestjs/throttler';
+import { minutes, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ApisModule } from './apis/apis.module.js';
 import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
 import { accountEmail } from './auth/account-email.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { getClientIp } from './common/client-ip.js';
 import { envSchema } from './config/env.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ScansModule } from './scans/scans.module.js';
@@ -27,13 +22,18 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validationSchema: envSchema }),
     ThrottlerModule.forRoot([
-      { name: 'default', ttl: minutes(1), limit: 100 },
+      {
+        name: 'default',
+        ttl: minutes(1),
+        limit: 100,
+        getTracker: getClientIp,
+      },
       {
         name: 'account',
         ttl: minutes(15),
         limit: 10,
         skipIf: (context) => !accountEmail(context.switchToHttp().getRequest()),
-        getTracker: (req) => `${accountEmail(req)}|${normalizeIp(req.ip)}`,
+        getTracker: (req) => `${accountEmail(req)}|${getClientIp(req)}`,
       },
     ]),
     PrismaModule,
@@ -55,7 +55,6 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
   ],
   controllers: [AppController],
   providers: [
-    AppService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     {
       provide: APP_PIPE,

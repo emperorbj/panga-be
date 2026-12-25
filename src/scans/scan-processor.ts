@@ -7,11 +7,17 @@ import {
 import { Logger } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ALERT_QUEUE, SCAN_QUEUE, type ScanJob } from './scan-queue.js';
+import {
+  ALERT_QUEUE,
+  QUIET_WORKER,
+  SCAN_QUEUE,
+  type ScanJob,
+} from './scan-queue.js';
 import { ScanRunner } from './scan-runner.js';
 
 /** Takes scans from the queue and runs them, up to 5 at once. */
 @Processor(SCAN_QUEUE, {
+  ...QUIET_WORKER,
   concurrency: 5,
   // How often a scan may be picked up again after its worker was stopped.
   maxStalledCount: 3,

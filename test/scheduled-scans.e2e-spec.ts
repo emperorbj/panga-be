@@ -7,11 +7,10 @@ import { PrismaService } from './../src/prisma/prisma.service.js';
 import {
   ALERT_QUEUE,
   SCAN_QUEUE,
-  SCHEDULE_QUEUE,
   type ScanJob,
 } from './../src/scans/scan-queue.js';
 import { ScanProcessor } from './../src/scans/scan-processor.js';
-import { ScheduleProcessor } from './../src/scans/schedule-processor.js';
+import { ScheduleTimer } from './../src/scans/schedule-timer.js';
 import { ScheduledScans } from './../src/scans/scheduled-scans.js';
 import { WorkerModule } from './../src/worker.module.js';
 
@@ -59,7 +58,7 @@ describe('Scheduled scans (e2e)', () => {
       })
       .overrideProvider(ScanProcessor)
       .useValue({})
-      .overrideProvider(ScheduleProcessor)
+      .overrideProvider(ScheduleTimer)
       .useValue({})
       .compile();
     await worker.init();
@@ -73,9 +72,9 @@ describe('Scheduled scans (e2e)', () => {
 
   afterAll(async () => {
     await queue.obliterate({ force: true });
-    for (const name of [SCHEDULE_QUEUE, ALERT_QUEUE]) {
-      await worker.get<Queue>(getQueueToken(name)).obliterate({ force: true });
-    }
+    await worker
+      .get<Queue>(getQueueToken(ALERT_QUEUE))
+      .obliterate({ force: true });
     await prisma.workspace.deleteMany({ where: { name } });
     await worker.close();
   });
@@ -169,17 +168,5 @@ describe('Scheduled scans (e2e)', () => {
     const ids = start.mock.calls.map(([id]) => id);
     expect(ids).toEqual(expect.arrayContaining([first, second]));
     expect(ids).not.toContain(later);
-  });
-
-  it('sets one timer, however often the worker starts', async () => {
-    const timers = worker.get<Queue>(getQueueToken(SCHEDULE_QUEUE));
-    const processor = new ScheduleProcessor(scheduledScans, timers);
-
-    await processor.onApplicationBootstrap();
-    await processor.onApplicationBootstrap();
-
-    expect(await timers.getJobSchedulers()).toMatchObject([
-      { key: 'find-due-scans', every: 600_000 },
-    ]);
   });
 });

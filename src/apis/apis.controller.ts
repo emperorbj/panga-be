@@ -184,7 +184,7 @@ export class ApisController {
   @ApiOperation({
     summary: 'Turn scheduled scans on or off (members and owners)',
     description:
-      'The first scan starts within 10 minutes. Keep the verification file online, because every scheduled scan checks it first.',
+      'The first scan starts within 30 minutes. Keep the verification file online, because every scheduled scan checks it first.',
   })
   @ApiOkResponse({ type: ApiDto })
   @ApiBadRequestResponse({

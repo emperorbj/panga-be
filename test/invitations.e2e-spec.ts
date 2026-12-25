@@ -213,21 +213,10 @@ describe('Workspace invitations (e2e)', () => {
     });
 
     it('sends at most 20 a day for each workspace', async () => {
-      const { id } = await prisma.workspace.create({
-        data: {
-          name,
-          memberships: {
-            create: {
-              role: 'OWNER',
-              userId: (
-                await prisma.membership.findFirstOrThrow({
-                  where: { workspaceId, role: 'OWNER' },
-                })
-              ).userId,
-            },
-          },
-        },
-      });
+      const { body } = await send('post', '/workspaces', ownerToken, {
+        name,
+      }).expect(201);
+      const id: string = body.id;
       const log = (count: number, createdAt: Date, details: object) =>
         prisma.auditLog.createMany({
           data: Array.from({ length: count }, () => ({
